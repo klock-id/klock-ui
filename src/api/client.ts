@@ -1,12 +1,9 @@
-import { createKlockClient } from '@klock/js'
-import type { Client } from 'openapi-fetch'
 import { useEffect, useRef, useState } from 'react'
-import type { paths } from './schema'
+import { tenantClient } from './tenant'
 
-const slug = location.pathname.match(/^\/t\/([a-zA-Z0-9_-]+)\//)?.[1]
-export const tenantSlug = slug ?? ''
-export const tenantBase = slug ? `/t/${slug}` : ''
-export const api: Client<paths> = createKlockClient({ baseUrl: tenantBase || '/', tenant: tenantSlug })
+// The client exposes the contract of the installed SDK, not operations that
+// exist only in a newer generated Core schema.
+export const { api, tenantSlug, tenantBase } = tenantClient(location)
 
 export class RequestError extends Error {
   constructor(
