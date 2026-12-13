@@ -1,5 +1,6 @@
 {
   "name": "klock-ui",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.5.1",
@@ -7,10 +8,11 @@
     "dev": "vite",
     "generate": "openapi-typescript ../klock-core/api/openapi.yaml -o src/api/schema.d.ts",
     "check": "tsc -b",
+    "test": "node --test",
     "build": "pnpm run check && vite build"
   },
   "dependencies": {
-    "@klock/js": "link:../klock-js",
+    "@klock-id/js": "^0.1.0",
     "@radix-ui/react-dialog": "^1.1.15",
     "@radix-ui/react-slot": "^1.2.3",
     "class-variance-authority": "^0.7.1",
