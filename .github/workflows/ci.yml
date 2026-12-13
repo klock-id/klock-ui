@@ -22,19 +22,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          path: klock-ui
-          persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          repository: klock-id/klock-js
-          path: klock-js
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - run: npm install --global "$(node -p 'require("./klock-ui/package.json").packageManager')"
-      - run: pnpm --dir klock-js install --frozen-lockfile
-      - run: pnpm --dir klock-js run build
-      - run: pnpm --dir klock-ui install --frozen-lockfile
-      - run: pnpm --dir klock-ui run check
-      - run: pnpm --dir klock-ui run build
+      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm run build
