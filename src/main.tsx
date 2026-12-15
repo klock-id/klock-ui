@@ -105,20 +105,13 @@ const pages = [
 function Brand() {
   return (
     <div className="flex items-center gap-2 text-[22px] font-bold tracking-[-.055em]">
-      <svg
-        width="28"
-        height="32"
-        viewBox="0 0 32 36"
-        className="text-primary"
-        fill="currentColor"
-        aria-hidden="true"
-      >
-        <path d="M16 1 31 7v10c0 8-7 15-15 18C8 32 1 25 1 17V7Z" />
+      <svg width="28" height="28" viewBox="0 0 32 32" className="text-primary" aria-hidden="true">
+        <rect width="32" height="32" rx="10" fill="currentColor" />
         <path
-          d="M16 9v9l6 3"
+          d="M11 7v18M11.5 16.5 21 7M11.5 16.5 21 25"
           fill="none"
-          stroke="white"
-          strokeWidth="3.5"
+          stroke="#fff"
+          strokeWidth="4.4"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
