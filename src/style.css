@@ -8,7 +8,7 @@
   --card: oklch(1 0 0);
   --muted: oklch(0.97 0 0);
   --muted-foreground: oklch(0.535 0 0);
-  --primary: oklch(0.511 0.262 276.966);
+  --primary: #5039f6;
   --primary-foreground: oklch(0.985 0 0);
   --brand: var(--primary);
   --destructive: oklch(0.577 0.245 27.325);
