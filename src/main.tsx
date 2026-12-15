@@ -116,7 +116,7 @@ function Brand() {
           strokeLinejoin="round"
         />
       </svg>
-      klock.id
+      Klock.id
     </div>
   )
 }
@@ -303,7 +303,7 @@ function Console({ config, me, choices }: { config: Config; me: Session; choices
     return () => window.removeEventListener('popstate', onPop)
   }, [])
   useEffect(() => {
-    document.title = `${page.title} · klock.id`
+    document.title = `${page.title} · Klock.id`
     window.scrollTo(0, 0)
   }, [page])
   const cloud = config.deploymentMode === 'cloud'
