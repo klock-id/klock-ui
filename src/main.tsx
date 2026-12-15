@@ -104,7 +104,7 @@ const pages = [
 ]
 function Brand() {
   return (
-    <div className="flex items-center gap-2 text-[22px] font-bold tracking-[-.055em]">
+    <div className="brand-word flex items-center gap-2 text-[22px] font-bold">
       <svg width="28" height="28" viewBox="0 0 32 32" className="text-primary" aria-hidden="true">
         <rect width="32" height="32" rx="10" fill="currentColor" />
         <path

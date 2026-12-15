@@ -1,5 +1,8 @@
 @import 'tailwindcss';
+@import '@fontsource-variable/plus-jakarta-sans';
 @custom-variant dark (&:where(.dark, .dark *));
+
+.brand-word { font-family: "Plus Jakarta Sans Variable", Inter, system-ui, sans-serif; letter-spacing: 0; }
 
 :root {
   color-scheme: light;
