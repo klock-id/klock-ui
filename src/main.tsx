@@ -104,17 +104,23 @@ const pages = [
 ]
 function Brand() {
   return (
-    <div className="brand-word flex items-center gap-2 text-[22px] font-bold">
-      <svg width="28" height="28" viewBox="0 0 32 32" className="text-primary" aria-hidden="true">
-        <rect width="32" height="32" rx="10" fill="currentColor" />
-        <path
-          d="M11 7v18M11.5 16.5 21 7M11.5 16.5 21 25"
-          fill="none"
-          stroke="#fff"
-          strokeWidth="4.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
+    <div className="brand-word flex items-center gap-2 text-[22px]">
+      <svg width="30" height="23" viewBox="0 0 132 100" className="shrink-0 text-brand" aria-hidden="true">
+        <defs>
+          <mask id="klk-keyhole-cutout">
+            <rect width="132" height="100" fill="white" />
+            <circle cx="46" cy="41" r="10.5" fill="black" />
+            <polygon points="40,47 52,47 57,69 35,69" fill="black" />
+            <rect x="46" y="44" width="44" height="12" fill="black" />
+            <rect x="55" y="54" width="24" height="12" fill="black" />
+          </mask>
+        </defs>
+        <circle cx="46" cy="50" r="40" fill="currentColor" mask="url(#klk-keyhole-cutout)" />
+        <circle cx="48" cy="50" r="5.5" fill="currentColor" />
+        <rect x="48" y="46.75" width="52" height="6.5" rx="1" fill="currentColor" />
+        <rect x="57" y="52.5" width="7" height="9" fill="currentColor" />
+        <rect x="68" y="52.5" width="7" height="9" fill="currentColor" />
+        <circle cx="111" cy="50" r="12.5" stroke="currentColor" strokeWidth="6.5" fill="none" />
       </svg>
       Klock.id
     </div>
