@@ -62,6 +62,17 @@ function BrokerFields({ broker }: { broker?: Broker }) {
           placeholder="work"
         />
       </Field>
+      <Field
+        label="Verified email domains (optional)"
+        hint="Comma- or space-separated domains routed to this provider during pre-auth discovery (e.g. acmecorp.com)."
+      >
+        <Input
+          name="emailDomains"
+          defaultValue={broker?.emailDomains?.join(', ') ?? ''}
+          placeholder="acmecorp.com"
+          spellCheck={false}
+        />
+      </Field>
       {protocol === 'saml' ? (
         <>
           <Field
@@ -211,7 +222,11 @@ export function Brokers() {
         const slug = text('slug')
         if (!action.broker && data?.some((item) => item.slug === slug))
           throw new Error('This slug is already in use. Edit that provider or choose another slug.')
-        const body: Broker = { protocol, slug }
+        const emailDomains = text('emailDomains')
+          .split(/[\s,]+/)
+          .map((d) => d.trim().toLowerCase())
+          .filter(Boolean)
+        const body: Broker = { protocol, slug, emailDomains }
         if (protocol === 'saml') {
           const file = form.get('metadata')
           if (!(file instanceof File) || !file.size) throw new Error('Select a non-empty XML file.')
@@ -269,40 +284,59 @@ export function Brokers() {
         ) : (
           <div className="table-scroll">
             <table>
-              <thead>
-                <tr>
-                  <th>Connection</th>
-                  <th>Provider</th>
-                  <th>Configuration</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.map((broker) => (
-                  <tr key={broker.slug}>
-                    <td>
-                      <div className="font-medium">{broker.slug}</div>
-                      {broker.issuer && <div className="muted">{broker.issuer}</div>}
-                    </td>
-                    <td>
-                      <Badge variant="secondary">{protocols[broker.protocol]}</Badge>
-                    </td>
-                    <td>
-                      {broker.protocol === 'saml' ? (
-                        <a
-                          className="link inline-flex items-center gap-1.5"
-                          href={`${tenantBase}/saml/${encodeURIComponent(broker.slug)}/metadata`}
-                          download={`${broker.slug}-sp.xml`}
-                        >
-                          <Download size={15} />
-                          Download SP metadata
-                        </a>
-                      ) : (
-                        <code className="block max-w-xs whitespace-normal break-all">
-                          {broker.clientId}
-                        </code>
-                      )}
-                    </td>
+                <thead>
+                  <tr>
+                    <th>Connection</th>
+                    <th>Provider</th>
+                    <th>Email domains</th>
+                    <th>Configuration</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.map((broker) => (
+                    <tr key={broker.slug}>
+                      <td>
+                        <div className="font-medium">{broker.slug}</div>
+                        {broker.issuer && <div className="muted">{broker.issuer}</div>}
+                      </td>
+                      <td>
+                        <Badge variant="secondary">{protocols[broker.protocol]}</Badge>
+                      </td>
+                      <td>
+                        {broker.emailDomains?.length ? (
+                          <div className="flex flex-wrap gap-1">
+                            {broker.emailDomains.map((domain) => (
+                              <Badge key={domain} variant="default">
+                                {domain}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
+                      </td>
+                      <td>
+                        {broker.protocol === 'saml' ? (
+                          <div className="grid gap-1">
+                            <a
+                              className="link inline-flex items-center gap-1.5"
+                              href={`${tenantBase}/saml/${encodeURIComponent(broker.slug)}/metadata`}
+                              download={`${broker.slug}-sp.xml`}
+                            >
+                              <Download size={15} />
+                              Download SP metadata
+                            </a>
+                            <code className="muted break-all">
+                              ACS: {location.origin}{tenantBase}/saml/{broker.slug}/acs
+                            </code>
+                          </div>
+                        ) : (
+                          <code className="block max-w-xs whitespace-normal break-all">
+                            {broker.clientId}
+                          </code>
+                        )}
+                      </td>
                     <td>
                       <div className="flex gap-1">
                         <Button
