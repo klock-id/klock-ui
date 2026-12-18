@@ -107,22 +107,10 @@ const pages = [
 function Brand() {
   return (
     <div className="brand-word flex items-center gap-2 text-[22px]">
-      <svg width="30" height="23" viewBox="0 0 132 100" className="shrink-0 text-brand" aria-hidden="true">
-        <defs>
-          <mask id="klk-keyhole-cutout">
-            <rect width="132" height="100" fill="white" />
-            <circle cx="46" cy="41" r="10.5" fill="black" />
-            <polygon points="40,47 52,47 57,69 35,69" fill="black" />
-            <rect x="46" y="44" width="44" height="12" fill="black" />
-            <rect x="55" y="54" width="24" height="12" fill="black" />
-          </mask>
-        </defs>
-        <circle cx="46" cy="50" r="40" fill="currentColor" mask="url(#klk-keyhole-cutout)" />
-        <circle cx="48" cy="50" r="5.5" fill="currentColor" />
-        <rect x="48" y="46.75" width="52" height="6.5" rx="1" fill="currentColor" />
-        <rect x="57" y="52.5" width="7" height="9" fill="currentColor" />
-        <rect x="68" y="52.5" width="7" height="9" fill="currentColor" />
-        <circle cx="111" cy="50" r="12.5" stroke="currentColor" strokeWidth="6.5" fill="none" />
+      <svg width="26" height="26" viewBox="6.5 6 52 52" fill="none" className="shrink-0 text-brand" aria-hidden="true">
+        <path d="M10 8 H20 V56 H10 Z" fill="currentColor" />
+        <path d="M25 29 L44 8 H55 L34 31 Z" fill="currentColor" />
+        <path d="M25 35 L34 33 L55 56 H44 Z" fill="currentColor" />
       </svg>
       Klock.id
     </div>
@@ -643,14 +631,16 @@ function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: 
   }, [])
   return (
     <div className="min-h-dvh bg-background">
-      <header className="flex h-16 items-center justify-between gap-4 border-b px-4 md:px-8">
-        <Brand />
-        <div className="flex items-center gap-2">
-          <span className="hidden text-xs text-muted-foreground sm:inline">{me.email}</span>
-          <ModeButton />
-          <Button variant="outline" size="sm" onClick={signOutCurrent}>
-            <LogOut size={15} /> Sign out
-          </Button>
+      <header className="border-b">
+        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-4 md:px-8">
+          <Brand />
+          <div className="flex items-center gap-2">
+            <span className="hidden text-xs text-muted-foreground sm:inline">{me.email}</span>
+            <ModeButton />
+            <Button variant="outline" size="sm" onClick={signOutCurrent}>
+              <LogOut size={15} /> Sign out
+            </Button>
+          </div>
         </div>
       </header>
       <main className="mx-auto max-w-5xl px-4 py-7 md:px-8 md:py-9">
@@ -810,24 +800,26 @@ function Console({
         </div>
       </aside>
       <main className="lg:ml-62">
-        <header className="flex h-16 items-center gap-2 border-b px-4 md:px-8">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="lg:hidden"
-            aria-label="Open navigation"
-            onClick={() => setOpen(true)}
-          >
-            <Menu />
-          </Button>
-          <span className="text-sm text-muted-foreground">
-            {isAccount ? 'Personal' : page.group}
-          </span>
-          <ChevronDown size={14} className="-rotate-90 text-muted-foreground" />
-          <span className="grow text-sm font-medium">
-            {isAccount ? 'Account & Security' : page.title}
-          </span>
-          <ModeButton />
+        <header className="border-b">
+          <div className="mx-auto flex h-16 max-w-7xl items-center gap-2 px-4 md:px-8">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="lg:hidden"
+              aria-label="Open navigation"
+              onClick={() => setOpen(true)}
+            >
+              <Menu />
+            </Button>
+            <span className="text-sm text-muted-foreground">
+              {isAccount ? 'Personal' : page.group}
+            </span>
+            <ChevronDown size={14} className="-rotate-90 text-muted-foreground" />
+            <span className="grow text-sm font-medium">
+              {isAccount ? 'Account & Security' : page.title}
+            </span>
+            <ModeButton />
+          </div>
         </header>
         <div className="mx-auto max-w-7xl px-4 py-7 md:px-8 md:py-9">
           <div className="mb-7">
