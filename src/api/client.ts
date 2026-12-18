@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
+import { type Client } from 'openapi-fetch'
+import type { paths } from './schema'
 import { tenantClient } from './tenant'
 
-// The client exposes the contract of the installed SDK, not operations that
-// exist only in a newer generated Core schema.
-export const { api, tenantSlug, tenantBase } = tenantClient(location)
+const created = tenantClient(location)
+export const api = created.api as unknown as Client<paths>
+export const { tenantSlug, tenantBase } = created
 
 export class RequestError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code = '',
+    public enrollmentToken = '',
   ) {
     super(message)
   }
@@ -24,7 +28,9 @@ export async function unwrap<T extends { response: Response; data?: unknown; err
       err && typeof err === 'object' && 'message' in err
         ? String(err.message)
         : `Request failed (${result.response.status})`
-    throw new RequestError(result.response.status, message)
+    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : ''
+    const enrollmentToken = result.response.headers.get('X-Klock-Enrollment-Token') ?? ''
+    throw new RequestError(result.response.status, message, code, enrollmentToken)
   }
   return result.data as NonNullable<T['data']>
 }
