@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Monitor, ShieldCheck } from 'lucide-react'
+import { KeyRound, Monitor, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { api, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
@@ -18,11 +18,14 @@ import {
 type User = components['schemas']['AdminUser']
 type Role = components['schemas']['AdminRole']
 type Patch = components['schemas']['UserPatch']
-type Selection = { user: User; mode: 'profile' | 'sessions' | 'status' }
+type ImportItem = components['schemas']['UserImportItem']
+type ImportResult = components['schemas']['UserImportResult']['results'][number]
+type Selection = { user: User; mode: 'profile' | 'sessions' | 'status' | 'resetMfa' | 'delete' }
 
 export function Users() {
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<Selection>()
+  const [importing, setImporting] = useState(false)
   const { data, error, loading, reload } = useLoad(() =>
     Promise.all([
       unwrap(api.GET('/api/v1/admin/users')),
@@ -41,19 +44,24 @@ export function Users() {
   return (
     <div className="stack">
       <div className="toolbar">
-        <Input
-          type="search"
-          aria-label="Search users"
-          placeholder="Search by email or user ID"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="max-w-sm"
-        />
-        {data && (
-          <span className="muted">
-            {visible.length} of {users.length} users
-          </span>
-        )}
+        <div className="flex flex-1 flex-wrap items-center gap-3">
+          <Input
+            type="search"
+            aria-label="Search users"
+            placeholder="Search by email or user ID"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="max-w-sm"
+          />
+          {data && (
+            <span className="muted">
+              {visible.length} of {users.length} users
+            </span>
+          )}
+        </div>
+        <Button variant="outline" onClick={() => setImporting(true)}>
+          <Upload size={15} /> Import users
+        </Button>
       </div>
       {error && (
         <Alert>
@@ -138,14 +146,33 @@ export function Users() {
                             >
                               <Monitor size={15} /> Sessions
                             </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              title="Reset MFA factors"
+                              onClick={() => setSelected({ user, mode: 'resetMfa' })}
+                            >
+                              <KeyRound size={15} /> Reset MFA
+                            </Button>
                             {!self && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => setSelected({ user, mode: 'status' })}
-                              >
-                                {user.status === 'active' ? 'Ban' : 'Unban'}
-                              </Button>
+                              <>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => setSelected({ user, mode: 'status' })}
+                                >
+                                  {user.status === 'active' ? 'Ban' : 'Unban'}
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  aria-label={`Delete ${user.email}`}
+                                  title="Delete user"
+                                  onClick={() => setSelected({ user, mode: 'delete' })}
+                                >
+                                  <Trash2 size={15} />
+                                </Button>
+                              </>
                             )}
                           </div>
                         </td>
@@ -161,6 +188,13 @@ export function Users() {
       {selected &&
         (selected.mode === 'sessions' ? (
           <Sessions user={selected.user} self={selected.user.id === me?.id} close={close} />
+        ) : selected.mode === 'resetMfa' || selected.mode === 'delete' ? (
+          <UserDangerAction
+            user={selected.user}
+            mode={selected.mode}
+            close={close}
+            reload={reload}
+          />
         ) : (
           <UserEditor
             user={selected.user}
@@ -171,6 +205,7 @@ export function Users() {
             reload={reload}
           />
         ))}
+      {importing && <ImportUsersDialog close={() => setImporting(false)} reload={reload} />}
     </div>
   )
 }
@@ -394,6 +429,195 @@ function Sessions({ user, self, close }: { user: User; self: boolean; close: () 
           </Button>
         </div>
       ))}
+    </Dialog>
+  )
+}
+
+function UserDangerAction({
+  user,
+  mode,
+  close,
+  reload,
+}: {
+  user: User
+  mode: 'resetMfa' | 'delete'
+  close: () => void
+  reload: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const deleting = mode === 'delete'
+
+  async function confirm() {
+    setBusy(true)
+    setError('')
+    try {
+      if (deleting) {
+        await unwrap(api.DELETE('/api/v1/admin/users/{id}', { params: { path: { id: user.id } } }))
+      } else {
+        await unwrap(
+          api.POST('/api/v1/admin/users/{id}/mfa/reset', { params: { path: { id: user.id } } }),
+        )
+      }
+      reload()
+      close()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Action failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      title={deleting ? 'Delete user' : 'Reset MFA factors'}
+      description={user.email}
+      onOpenChange={(open) => {
+        if (!open && !busy) close()
+      }}
+    >
+      <div className="stack">
+        <p>
+          {deleting
+            ? 'Permanently delete this user account, active sessions, and linked credentials? This cannot be undone.'
+            : 'Remove all enrolled TOTP, Email OTP, and backup MFA factors for this user?'}
+        </p>
+        {error && <Alert>{error}</Alert>}
+        <div className="actions">
+          <Button variant="outline" disabled={busy} onClick={close}>
+            Cancel
+          </Button>
+          <Button variant="destructive" disabled={busy} onClick={confirm}>
+            {busy ? 'Working…' : deleting ? 'Delete user' : 'Reset MFA'}
+          </Button>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+function parseImportItems(raw: string): ImportItem[] {
+  const trimmed = raw.trim()
+  if (!trimmed) throw new Error('Provide JSON array or NDJSON lines to import.')
+  if (trimmed.startsWith('[')) {
+    const parsed = JSON.parse(trimmed) as unknown
+    if (!Array.isArray(parsed)) throw new Error('Expected a JSON array of users.')
+    return parsed as ImportItem[]
+  }
+  return trimmed
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as ImportItem)
+}
+
+function ImportUsersDialog({ close, reload }: { close: () => void; reload: () => void }) {
+  const [payload, setPayload] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [results, setResults] = useState<ImportResult[]>()
+
+  async function runImport(dryRun: boolean) {
+    setBusy(true)
+    setError('')
+    try {
+      const users = parseImportItems(payload)
+      const res = await unwrap(
+        api.POST('/api/v1/admin/users/import', {
+          params: { query: { dry_run: dryRun } },
+          body: { users },
+        }),
+      )
+      setResults(res.results)
+      if (!dryRun) reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Import failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      title="Bulk import users"
+      description="Paste up to 500 users as a JSON array or NDJSON lines (or upload a file)."
+      onOpenChange={(open) => {
+        if (!open && !busy) close()
+      }}
+    >
+      <div className="stack">
+        <Field label="Upload JSON / NDJSON file">
+          <Input
+            type="file"
+            accept=".json,.ndjson,.jsonl,application/json"
+            onChange={async (e) => {
+              const file = e.target.files?.[0]
+              if (file) setPayload(await file.text())
+            }}
+          />
+        </Field>
+        <Field
+          label="Users payload"
+          hint='Example: {"email":"ada@example.com","email_verified":true,"password_hash":"$2a$10$...","password_algorithm":"bcrypt"}'
+        >
+          <Textarea
+            rows={7}
+            className="font-mono text-xs"
+            spellCheck={false}
+            value={payload}
+            onChange={(e) => setPayload(e.target.value)}
+            placeholder='[{"email":"ada@example.com","email_verified":true}]'
+          />
+        </Field>
+        {error && <Alert>{error}</Alert>}
+        {results && (
+          <div className="max-h-48 overflow-auto rounded-lg border">
+            <table>
+              <thead>
+                <tr>
+                  <th>Email</th>
+                  <th>Status</th>
+                  <th>Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {results.map((r, i) => (
+                  <tr key={`${r.email}-${i}`}>
+                    <td className="break-all">{r.email}</td>
+                    <td>
+                      <Badge
+                        variant={
+                          r.status === 'created'
+                            ? 'success'
+                            : r.status === 'error'
+                              ? 'destructive'
+                              : 'secondary'
+                        }
+                      >
+                        {r.status}
+                      </Badge>
+                    </td>
+                    <td className="muted">{r.message || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="actions">
+          <Button type="button" variant="outline" disabled={busy} onClick={close}>
+            Close
+          </Button>
+          <Button type="button" variant="outline" disabled={busy} onClick={() => runImport(true)}>
+            {busy ? 'Working…' : 'Dry run'}
+          </Button>
+          <Button type="button" disabled={busy} onClick={() => runImport(false)}>
+            {busy ? 'Importing…' : 'Import users'}
+          </Button>
+        </div>
+      </div>
     </Dialog>
   )
 }
