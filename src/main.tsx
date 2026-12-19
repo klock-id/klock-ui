@@ -35,6 +35,7 @@ import { Security } from './pages/Security'
 import { Account } from './pages/Account'
 import { Scim } from './pages/Scim'
 import { Notifications } from './pages/Notifications'
+import { FirstRunSetup, setupRequired } from './pages/FirstRunSetup'
 import { serializeCredential, toRequestOptions } from './lib/webauthn'
 import './style.css'
 
@@ -862,8 +863,21 @@ function App() {
   const [error, setError] = useState('')
   const [guest, setGuest] = useState(false)
   const [chooseTenant, setChooseTenant] = useState(false)
+  const [firstRun, setFirstRun] = useState(false)
   useEffect(() => {
     async function boot() {
+      if (!tenantSlug || tenantSlug === 'default') {
+        const required = await setupRequired()
+        if (required) {
+          if (location.pathname === '/setup') setFirstRun(true)
+          else location.replace('/setup')
+          return
+        }
+        if (!tenantSlug && (required === false || location.pathname === '/setup')) {
+          location.replace(required === false ? '/t/default/users' : '/')
+          return
+        }
+      }
       const cfg = await unwrap(api.GET('/api/v1/system/config'))
       if (!tenantSlug) {
         location.replace(
@@ -933,6 +947,8 @@ function App() {
                 </button>
               )}
             </>
+          ) : firstRun ? (
+            <FirstRunSetup />
           ) : config && guest ? (
             <Login config={config} />
           ) : (
