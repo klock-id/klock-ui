@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react'
-import { Plus, RotateCw, Trash2 } from 'lucide-react'
+import { Fragment, useEffect, useState, type FormEvent } from 'react'
+import { History, Plus, RotateCw, Trash2 } from 'lucide-react'
 import { api, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
@@ -18,6 +18,7 @@ import {
 
 type Endpoint = components['schemas']['AdminWebhook']
 type InputBody = components['schemas']['WebhookInput']
+type Delivery = components['schemas']['WebhookDelivery']
 type Action = { kind: 'create' } | { kind: 'edit' | 'rotate' | 'delete'; endpoint: Endpoint }
 const suggestions = [
   'auth.login.succeeded',
@@ -39,6 +40,7 @@ export function Webhooks() {
   const [secret, setSecret] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [expanded, setExpanded] = useState('')
 
   function show(next?: Action) {
     setError('')
@@ -126,7 +128,8 @@ export function Webhooks() {
                     {endpoints.data.map((endpoint) => {
                       const active = endpoint.status === 'active'
                       return (
-                        <tr key={endpoint.id}>
+                        <Fragment key={endpoint.id}>
+                        <tr>
                           <td>
                             <button
                               className="link max-w-80 text-left break-all whitespace-normal"
@@ -180,6 +183,18 @@ export function Webhooks() {
                               <Button
                                 size="icon"
                                 variant="ghost"
+                                title="Delivery history"
+                                aria-label={`Delivery history for ${endpoint.url}`}
+                                disabled={busy}
+                                onClick={() =>
+                                  setExpanded((current) => (current === endpoint.id ? '' : endpoint.id))
+                                }
+                              >
+                                <History size={16} />
+                              </Button>
+                              <Button
+                                size="icon"
+                                variant="ghost"
                                 title="Rotate secret"
                                 aria-label={`Rotate secret for ${endpoint.url}`}
                                 disabled={busy}
@@ -200,6 +215,14 @@ export function Webhooks() {
                             </div>
                           </td>
                         </tr>
+                        {expanded === endpoint.id && (
+                          <tr>
+                            <td colSpan={5}>
+                              <Deliveries endpoint={endpoint} />
+                            </td>
+                          </tr>
+                        )}
+                        </Fragment>
                       )
                     })}
                   </tbody>
@@ -254,6 +277,115 @@ export function Webhooks() {
         </Dialog>
       )}
       {secret && <Secret value={secret} onClose={() => setSecret('')} />}
+    </div>
+  )
+}
+
+function Deliveries({ endpoint }: { endpoint: Endpoint }) {
+  const [items, setItems] = useState<Delivery[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [replaying, setReplaying] = useState('')
+
+  const load = () => {
+    setLoading(true)
+    setError('')
+    unwrap(
+      api.GET('/api/v1/admin/webhooks/{id}/deliveries', {
+        params: { path: { id: endpoint.id }, query: { limit: 20 } },
+      }),
+    )
+      .then((page) => setItems(page.items))
+      .catch((err) => setError((err as Error).message))
+      .finally(() => setLoading(false))
+  }
+  useEffect(() => {
+    load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [endpoint.id])
+
+  async function replay(delivery: Delivery) {
+    setReplaying(delivery.id)
+    setError('')
+    try {
+      await unwrap(
+        api.POST('/api/v1/admin/webhooks/{id}/deliveries/{deliveryId}/replay', {
+          params: { path: { id: endpoint.id, deliveryId: delivery.id } },
+        }),
+      )
+      load()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setReplaying('')
+    }
+  }
+
+  return (
+    <div className="stack py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-medium">Recent deliveries</span>
+        <Button size="sm" variant="outline" onClick={load} disabled={loading}>
+          Refresh
+        </Button>
+      </div>
+      {error && <Alert>{error}</Alert>}
+      {loading ? (
+        <Loading />
+      ) : items.length === 0 ? (
+        <p className="muted text-sm">No deliveries recorded yet.</p>
+      ) : (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Event</th>
+                <th>Status</th>
+                <th>HTTP</th>
+                <th>Attempts</th>
+                <th>When</th>
+                <th className="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((delivery) => (
+                <tr key={delivery.id}>
+                  <td>{delivery.eventType}</td>
+                  <td>
+                    <Badge
+                      variant={
+                        delivery.status === 'delivered'
+                          ? 'success'
+                          : delivery.status === 'failed'
+                            ? 'destructive'
+                            : 'secondary'
+                      }
+                    >
+                      {delivery.status}
+                    </Badge>
+                    {delivery.errorSummary && (
+                      <span className="muted block text-xs">{delivery.errorSummary}</span>
+                    )}
+                  </td>
+                  <td>{delivery.httpStatus ?? '—'}</td>
+                  <td>{delivery.attemptCount}</td>
+                  <td>{new Date(delivery.createdAt).toLocaleString()}</td>
+                  <td className="text-right">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={Boolean(replaying)}
+                      onClick={() => void replay(delivery)}
+                    >
+                      {replaying === delivery.id ? 'Replaying…' : 'Replay'}
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }
