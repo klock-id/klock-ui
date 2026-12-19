@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import {
   AppWindow,
   ArrowRight,
+  Bell,
   Building2,
   ChevronDown,
   ChevronsUpDown,
@@ -32,6 +33,8 @@ import { AuditLogs } from './pages/AuditLogs'
 import { Webhooks } from './pages/Webhooks'
 import { Security } from './pages/Security'
 import { Account } from './pages/Account'
+import { Scim } from './pages/Scim'
+import { Notifications } from './pages/Notifications'
 import { serializeCredential, toRequestOptions } from './lib/webauthn'
 import './style.css'
 
@@ -86,6 +89,22 @@ const pages = [
     view: Webhooks,
     group: 'Integrations',
     description: 'Deliver signed event notifications to your endpoints.',
+  },
+  {
+    key: 'scim',
+    title: 'SCIM provisioning',
+    icon: KeyRound,
+    view: Scim,
+    group: 'Integrations',
+    description: 'Manage SCIM 2.0 bearer tokens and group role mappings.',
+  },
+  {
+    key: 'notifications',
+    title: 'Notifications',
+    icon: Bell,
+    view: Notifications,
+    group: 'Operations',
+    description: 'Configure custom SMTP, email templates, and BYO SMS providers.',
   },
   {
     key: 'audit-logs',
