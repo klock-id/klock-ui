@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { KeyRound, Monitor, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import { KeyRound, Monitor, Plus, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { api, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
@@ -12,6 +12,7 @@ import {
   Field,
   Input,
   Loading,
+  Select,
   Textarea,
 } from '../components/ui'
 
@@ -24,8 +25,12 @@ type Selection = { user: User; mode: 'profile' | 'sessions' | 'status' | 'resetM
 
 export function Users() {
   const [query, setQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [roleFilter, setRoleFilter] = useState('all')
+  const [mfaFilter, setMfaFilter] = useState('all')
   const [selected, setSelected] = useState<Selection>()
   const [importing, setImporting] = useState(false)
+  const [creating, setCreating] = useState(false)
   const { data, error, loading, reload } = useLoad(() =>
     Promise.all([
       unwrap(api.GET('/api/v1/admin/users')),
@@ -36,32 +41,75 @@ export function Users() {
   const [users, roles, me] = data ?? [[], [], undefined]
   const roleNames = new Map(roles.map((role) => [role.id, role.name]))
   const filter = query.trim().toLowerCase()
-  const visible = users.filter(
-    (user) => user.email.toLowerCase().includes(filter) || user.id.includes(filter),
-  )
+  const visible = users.filter((user) => {
+    if (filter && !user.email.toLowerCase().includes(filter) && !user.id.includes(filter)) return false
+    if (statusFilter !== 'all' && user.status !== statusFilter) return false
+    if (roleFilter !== 'all' && !user.roleIds.includes(roleFilter)) return false
+    if (mfaFilter === 'enrolled' && !user.mfaEnrolled) return false
+    if (mfaFilter === 'none' && user.mfaEnrolled) return false
+    return true
+  })
   const close = () => setSelected(undefined)
 
   return (
     <div className="stack">
       <div className="toolbar">
-        <div className="flex flex-1 flex-wrap items-center gap-3">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
           <Input
             type="search"
             aria-label="Search users"
             placeholder="Search by email or user ID"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="max-w-sm"
+            className="w-full max-w-xs"
           />
+          <Select
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="w-auto min-w-28"
+          >
+            <option value="all">All statuses</option>
+            <option value="active">Active</option>
+            <option value="banned">Banned</option>
+          </Select>
+          <Select
+            aria-label="Filter by role"
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            className="w-auto min-w-32"
+          >
+            <option value="all">All roles</option>
+            {roles.map((role) => (
+              <option key={role.id} value={role.id}>
+                {role.name}
+              </option>
+            ))}
+          </Select>
+          <Select
+            aria-label="Filter by MFA"
+            value={mfaFilter}
+            onChange={(e) => setMfaFilter(e.target.value)}
+            className="w-auto min-w-28"
+          >
+            <option value="all">Any MFA</option>
+            <option value="enrolled">MFA enrolled</option>
+            <option value="none">No MFA</option>
+          </Select>
           {data && (
             <span className="muted">
               {visible.length} of {users.length} users
             </span>
           )}
         </div>
-        <Button variant="outline" onClick={() => setImporting(true)}>
-          <Upload size={15} /> Import users
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => setCreating(true)}>
+            <Plus size={15} /> Create user
+          </Button>
+          <Button variant="outline" onClick={() => setImporting(true)}>
+            <Upload size={15} /> Import users
+          </Button>
+        </div>
       </div>
       {error && (
         <Alert>
@@ -88,6 +136,7 @@ export function Users() {
                   <tr>
                     <th>User</th>
                     <th>Status</th>
+                    <th>MFA</th>
                     <th>Tenant roles</th>
                     <th>Joined</th>
                     <th className="text-right">Actions</th>
@@ -115,6 +164,15 @@ export function Users() {
                           <Badge variant={user.status === 'active' ? 'success' : 'destructive'}>
                             {user.status}
                           </Badge>
+                        </td>
+                        <td>
+                          {user.mfaEnrolled ? (
+                            <Badge variant="success">
+                              {user.mfaMethods?.length ? user.mfaMethods.join(', ') : 'Enrolled'}
+                            </Badge>
+                          ) : (
+                            <span className="muted">Not enrolled</span>
+                          )}
                         </td>
                         <td>
                           <div className="flex flex-wrap gap-1">
@@ -206,7 +264,128 @@ export function Users() {
           />
         ))}
       {importing && <ImportUsersDialog close={() => setImporting(false)} reload={reload} />}
+      {creating && (
+        <CreateUserDialog roles={roles} close={() => setCreating(false)} reload={reload} />
+      )}
     </div>
+  )
+}
+
+function CreateUserDialog({
+  roles,
+  close,
+  reload,
+}: {
+  roles: Role[]
+  close: () => void
+  reload: () => void
+}) {
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [roleIds, setRoleIds] = useState<string[]>([])
+
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const text = (name: string) => String(fields.get(name) ?? '').trim()
+    setSaving(true)
+    setError('')
+    try {
+      await unwrap(
+        api.POST('/api/v1/admin/users', {
+          body: {
+            email: text('email'),
+            ...(text('password') ? { password: text('password') } : {}),
+            ...(text('name') ? { name: text('name') } : {}),
+            ...(text('firstName') ? { firstName: text('firstName') } : {}),
+            ...(text('lastName') ? { lastName: text('lastName') } : {}),
+            emailVerified: fields.get('emailVerified') === 'on',
+            roleIds,
+          },
+        }),
+      )
+      reload()
+      close()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create user.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      title="Create user"
+      description="Provision an account directly without an email signup step."
+      onOpenChange={(open) => {
+        if (!open && !saving) close()
+      }}
+    >
+      <form onSubmit={create}>
+        <fieldset className="stack min-w-0" disabled={saving}>
+          <div className="grid gap-4 md:grid-cols-2">
+            <Field label="Email address">
+              <Input name="email" type="email" required autoFocus placeholder="user@company.com" />
+            </Field>
+            <Field label="Initial password" hint="Optional. Must be at least 8 characters.">
+              <Input name="password" type="password" minLength={8} autoComplete="new-password" />
+            </Field>
+            <Field label="Full name">
+              <Input name="name" maxLength={120} />
+            </Field>
+            <Field label="First name">
+              <Input name="firstName" maxLength={60} />
+            </Field>
+            <Field label="Last name">
+              <Input name="lastName" maxLength={60} />
+            </Field>
+          </div>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              name="emailVerified"
+              defaultChecked
+              className="size-4 accent-primary"
+            />
+            Mark email as verified
+          </label>
+          <fieldset className="grid gap-2">
+            <legend className="mb-2 font-medium">Tenant roles</legend>
+            {roles.length === 0 ? (
+              <p className="muted">No roles are available.</p>
+            ) : (
+              roles.map((role) => (
+                <label className="flex items-center gap-2" key={role.id}>
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-primary"
+                    checked={roleIds.includes(role.id)}
+                    onChange={(event) =>
+                      setRoleIds((current) =>
+                        event.target.checked
+                          ? [...current, role.id]
+                          : current.filter((id) => id !== role.id),
+                      )
+                    }
+                  />
+                  {role.name}
+                </label>
+              ))
+            )}
+          </fieldset>
+          {error && <Alert>{error}</Alert>}
+          <div className="actions">
+            <Button type="button" variant="outline" onClick={close} disabled={saving}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'Creating…' : 'Create user'}
+            </Button>
+          </div>
+        </fieldset>
+      </form>
+    </Dialog>
   )
 }
 

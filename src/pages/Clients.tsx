@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Check, Copy, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Check, Copy, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { api, tenantBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
@@ -19,19 +19,14 @@ import {
 } from '../components/ui'
 
 type Client = components['schemas']['AdminClient']
-type APIKey = components['schemas']['AdminAPIKey']
 type Action =
   | { kind: 'client'; client?: Client }
   | { kind: 'rotate' | 'delete'; client: Client }
-  | { kind: 'key' }
-  | { kind: 'revoke'; key: APIKey }
 
 const titles = {
   client: 'Register OAuth client',
   rotate: 'Rotate client secret',
   delete: 'Delete OAuth client',
-  key: 'Create API key',
-  revoke: 'Revoke API key',
 }
 
 type TokenMethod = 'none' | 'client_secret_basic' | 'client_secret_post' | 'client_secret_both'
@@ -505,29 +500,6 @@ function ClientFields({
   )
 }
 
-function KeyFields() {
-  return (
-    <>
-      <Field label="Key name">
-        <Input name="name" required autoFocus placeholder="Deployment pipeline" />
-      </Field>
-      <Field label="Scopes" hint="Space-separated. klock.admin grants full tenant administration.">
-        <Input name="scopes" required placeholder="klock.admin" />
-      </Field>
-      <Field label="Expires at" hint="Local time. Leave blank for a key that never expires.">
-        <Input type="datetime-local" name="expiresAt" />
-      </Field>
-    </>
-  )
-}
-
-function KeyStatus({ item }: { item: APIKey }) {
-  if (item.revokedAt) return <Badge variant="secondary">Revoked</Badge>
-  if (item.expiresAt && Date.parse(item.expiresAt) <= Date.now())
-    return <Badge variant="destructive">Expired</Badge>
-  return <Badge variant="success">Active</Badge>
-}
-
 function CopyValue({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false)
   async function copy() {
@@ -672,7 +644,6 @@ function ClientCreatedCard({
 
 export function Clients() {
   const clients = useLoad(() => unwrap(api.GET('/api/v1/admin/clients')))
-  const keys = useLoad(() => unwrap(api.GET('/api/v1/admin/api-keys')))
   const [action, setAction] = useState<Action>()
   const [secret, setSecret] = useState('')
   const [clientPreset, setClientPreset] = useState<PresetKey>('web')
@@ -718,7 +689,6 @@ export function Clients() {
       ...form.getAll('scope').map(String),
       ...text('customScopes').split(/[\s,]+/).filter(Boolean),
     ]
-    const keyScopes = text('scopes').split(/[\s,]+/).filter(Boolean)
     setBusy(true)
     setError('')
     try {
@@ -781,27 +751,6 @@ export function Clients() {
             api.DELETE('/api/v1/admin/clients/{id}', { params: { path: { id: action.client.id } } }),
           )
           clients.reload()
-          break
-        case 'key': {
-          const expiry = text('expiresAt')
-          const key = await unwrap(
-            api.POST('/api/v1/admin/api-keys', {
-              body: {
-                name: text('name'),
-                scopes: keyScopes,
-                expiresAt: expiry ? new Date(expiry).toISOString() : undefined,
-              },
-            }),
-          )
-          setSecret(key.secret)
-          keys.reload()
-          break
-        }
-        case 'revoke':
-          await unwrap(
-            api.DELETE('/api/v1/admin/api-keys/{id}', { params: { path: { id: action.key.id } } }),
-          )
-          keys.reload()
           break
       }
       setAction(undefined)
@@ -947,64 +896,6 @@ export function Clients() {
           )}
         </Card>
       </section>
-      <section className="stack">
-        <div className="toolbar">
-          <h2 className="font-semibold">Machine API keys</h2>
-          <Button variant="outline" onClick={() => open({ kind: 'key' })}>
-            <KeyRound />
-            Create API key
-          </Button>
-        </div>
-        <Card>
-          {keys.error ? (
-            <Alert>{keys.error}</Alert>
-          ) : keys.loading ? (
-            <Loading />
-          ) : !keys.data?.length ? (
-            <Empty title="No API keys" description="Create a scoped key for a service or integration." />
-          ) : (
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Scopes</th>
-                    <th>Expires</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {keys.data.map((key) => (
-                    <tr key={key.id}>
-                      <td>
-                        <div className="font-medium">{key.name}</div>
-                        <code className="muted">{key.prefix}…</code>
-                      </td>
-                      <td>{key.scopes.join(' ')}</td>
-                      <td>{key.expiresAt ? new Date(key.expiresAt).toLocaleString() : 'Never'}</td>
-                      <td>
-                        <KeyStatus item={key} />
-                      </td>
-                      <td>
-                        {!key.revokedAt && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => open({ kind: 'revoke', key })}
-                          >
-                            Revoke
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      </section>
       {action && (
         <Dialog
           title={action.kind === 'client' && action.client ? 'Edit OAuth client' : titles[action.kind]}
@@ -1021,7 +912,6 @@ export function Clients() {
                 onPresetChange={setClientPreset}
               />
             )}
-            {action.kind === 'key' && <KeyFields />}
             {action.kind === 'delete' && (
               <p>
                 Delete <strong>{action.client.name}</strong>? This application will no longer be able to
@@ -1034,12 +924,6 @@ export function Clients() {
                 stop working immediately.
               </p>
             )}
-            {action.kind === 'revoke' && (
-              <p>
-                Revoke <strong>{action.key.name}</strong>? Services using this key will immediately lose
-                access.
-              </p>
-            )}
             {error && <Alert>{error}</Alert>}
             <div className="actions">
               <Button type="button" variant="outline" disabled={busy} onClick={() => open()}>
@@ -1048,9 +932,7 @@ export function Clients() {
               <Button
                 type="submit"
                 disabled={busy}
-                variant={
-                  action.kind === 'revoke' || action.kind === 'delete' ? 'destructive' : 'default'
-                }
+                variant={action.kind === 'delete' ? 'destructive' : 'default'}
               >
                 {busy
                   ? 'Saving…'

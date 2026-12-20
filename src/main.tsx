@@ -1,22 +1,28 @@
 import { createRoot } from 'react-dom/client'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import {
   AppWindow,
   ArrowRight,
   Bell,
   Building2,
+  Check,
   ChevronDown,
   ChevronsUpDown,
   ExternalLink,
   Fingerprint,
   History,
   KeyRound,
+  LayoutDashboard,
   LockKeyhole,
   LogOut,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
+  UserRound,
   Users as UsersIcon,
   Webhook,
   X,
@@ -24,6 +30,9 @@ import {
 import { api, RequestError, tenantSlug, tenantBase, unwrap, useLoad } from './api/client'
 import type { components } from './api/schema'
 import { Alert, Button, Card, Dialog, Field, Input, Loading, cn } from './components/ui'
+import { Overview } from './pages/Overview'
+import { ApiKeys } from './pages/ApiKeys'
+import { Features } from './pages/Features'
 import { Users } from './pages/Users'
 import { Organizations } from './pages/Organizations'
 import { Roles } from './pages/Roles'
@@ -42,86 +51,137 @@ import './style.css'
 type Config = components['schemas']['SystemConfig']
 type Tenant = components['schemas']['TenantInfo']
 type Session = components['schemas']['CurrentSession']
-const pages = [
+type PageView = (props: { navigate: (key: string) => void }) => ReactNode
+
+const groupDefs = {
+  applications: { title: 'Applications', hint: 'OIDC clients, API keys and webhooks', icon: AppWindow },
+  directory: { title: 'Directory', hint: 'App users, organizations, roles and SCIM', icon: UsersIcon },
+  authentication: { title: 'Authentication', hint: 'Sign-in, SSO and MFA', icon: ShieldCheck },
+  customization: { title: 'Customization', hint: 'Email and SMS delivery', icon: Bell },
+  monitoring: { title: 'Monitoring', hint: 'Audit logs', icon: History },
+  settings: { title: 'Settings', hint: 'Tenant features and capabilities', icon: SlidersHorizontal },
+} as const
+type GroupKey = keyof typeof groupDefs
+
+const pages: {
+  key: string
+  title: string
+  icon: typeof UsersIcon
+  view: PageView
+  group: GroupKey | 'top' | 'personal'
+  description: string
+}[] = [
   {
-    key: 'users',
-    title: 'Users',
-    icon: UsersIcon,
-    view: Users,
-    group: 'Directory',
-    description: 'Manage accounts, access and active sessions.',
-  },
-  {
-    key: 'organizations',
-    title: 'Organizations',
-    icon: Building2,
-    view: Organizations,
-    group: 'Directory',
-    description: 'Manage workspaces, memberships and invitations.',
-  },
-  {
-    key: 'roles',
-    title: 'Roles',
-    icon: KeyRound,
-    view: Roles,
-    group: 'Directory',
-    description: 'Define permissions for tenant users and organization members.',
+    key: 'overview',
+    title: 'Dashboard',
+    icon: LayoutDashboard,
+    view: Overview as unknown as PageView,
+    group: 'top',
+    description: 'Monitor tenant activity, review recent changes and connect applications.',
   },
   {
     key: 'clients',
-    title: 'Clients',
+    title: 'OIDC Clients',
     icon: AppWindow,
-    view: Clients,
-    group: 'Integrations',
-    description: 'Register applications and manage machine credentials.',
+    view: Clients as unknown as PageView,
+    group: 'applications',
+    description: 'Register and manage OAuth 2.1 and OpenID Connect applications for this tenant.',
   },
   {
-    key: 'brokers',
-    title: 'Identity providers',
-    icon: Fingerprint,
-    view: Brokers,
-    group: 'Integrations',
-    description: 'Connect social providers, OpenID Connect and SAML.',
+    key: 'api-keys',
+    title: 'API Keys',
+    icon: KeyRound,
+    view: ApiKeys as unknown as PageView,
+    group: 'applications',
+    description: 'Give backend services scoped access to the tenant API and revoke keys when no longer needed.',
   },
   {
     key: 'webhooks',
     title: 'Webhooks',
     icon: Webhook,
-    view: Webhooks,
-    group: 'Integrations',
-    description: 'Deliver signed event notifications to your endpoints.',
+    view: Webhooks as unknown as PageView,
+    group: 'applications',
+    description: 'Send identity events to your endpoints and inspect delivery attempts.',
+  },
+  {
+    key: 'users',
+    title: 'App Users',
+    icon: UsersIcon,
+    view: Users as unknown as PageView,
+    group: 'directory',
+    description: 'Invite, import and manage the people who sign in to your applications.',
+  },
+  {
+    key: 'roles',
+    title: 'Roles & Permissions',
+    icon: KeyRound,
+    view: Roles as unknown as PageView,
+    group: 'directory',
+    description: 'Define what app users can do with roles that apply across the tenant or an organization.',
   },
   {
     key: 'scim',
-    title: 'SCIM provisioning',
-    icon: KeyRound,
-    view: Scim,
-    group: 'Integrations',
-    description: 'Manage SCIM 2.0 bearer tokens and group role mappings.',
+    title: 'SCIM Provisioning',
+    icon: Fingerprint,
+    view: Scim as unknown as PageView,
+    group: 'directory',
+    description: 'Issue SCIM 2.0 tokens for directory sync and map identity provider groups to roles.',
   },
   {
-    key: 'notifications',
-    title: 'Notifications',
-    icon: Bell,
-    view: Notifications,
-    group: 'Operations',
-    description: 'Configure custom SMTP, email templates, and BYO SMS providers.',
+    key: 'organizations',
+    title: 'Organizations',
+    icon: Building2,
+    view: Organizations as unknown as PageView,
+    group: 'directory',
+    description: 'Manage customer members, invitations and organization roles.',
   },
   {
-    key: 'audit-logs',
-    title: 'Audit logs',
-    icon: History,
-    view: AuditLogs,
-    group: 'Operations',
-    description: 'Review authentication events and administrative changes.',
+    key: 'brokers',
+    title: 'Identity Providers',
+    icon: Fingerprint,
+    view: Brokers as unknown as PageView,
+    group: 'authentication',
+    description: 'Connect social sign-in or route users to enterprise SSO by email domain.',
   },
   {
     key: 'security',
-    title: 'Security',
+    title: 'Security & MFA',
     icon: ShieldCheck,
-    view: Security,
-    group: 'Operations',
-    description: 'Configure access policies and manage signing keys.',
+    view: Security as unknown as PageView,
+    group: 'authentication',
+    description: 'Set sign-up and MFA policies, limit sessions and protect sign-in against automated attacks.',
+  },
+  {
+    key: 'notifications',
+    title: 'Email & SMS',
+    icon: Bell,
+    view: Notifications as unknown as PageView,
+    group: 'customization',
+    description: 'Connect an SMTP server or SMS provider, customize email templates and send test messages.',
+  },
+  {
+    key: 'audit-logs',
+    title: 'Audit Logs',
+    icon: History,
+    view: AuditLogs as unknown as PageView,
+    group: 'monitoring',
+    description: 'Investigate sign-ins and administrative changes, and export records for security reviews.',
+  },
+  {
+    key: 'features',
+    title: 'All Features',
+    icon: SlidersHorizontal,
+    view: Features as unknown as PageView,
+    group: 'settings',
+    description: 'Enable sign-in methods, account linking and access controls for this tenant.',
+  },
+  {
+    key: 'account',
+    title: 'My account & security',
+    icon: UserRound,
+    view: Account as unknown as PageView,
+    group: 'personal',
+    description: 'Update your profile, avatar, sign-in methods, passkeys and security credentials.',
   },
 ]
 function Brand() {
@@ -136,12 +196,23 @@ function Brand() {
     </div>
   )
 }
+function storedTheme(): 'dark' | 'light' | null {
+  const match = document.cookie.match(/(?:^|;\s*)klk_theme=(dark|light)/)
+  if (match) return match[1] as 'dark' | 'light'
+  const local = localStorage.getItem('theme')
+  return local === 'dark' || local === 'light' ? local : null
+}
+function writeTheme(value: 'dark' | 'light') {
+  localStorage.setItem('theme', value)
+  const parts = location.hostname.split('.')
+  const domain = parts.length > 1 ? `; domain=.${parts.slice(-2).join('.')}` : ''
+  document.cookie = `klk_theme=${value}; path=/; max-age=31536000; samesite=lax${domain}`
+}
 function ModeButton() {
-  const [dark, setDark] = useState(() =>
-    localStorage.getItem('theme')
-      ? localStorage.getItem('theme') === 'dark'
-      : matchMedia('(prefers-color-scheme: dark)').matches,
-  )
+  const [dark, setDark] = useState(() => {
+    const stored = storedTheme()
+    return stored ? stored === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
+  })
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
   }, [dark])
@@ -150,9 +221,11 @@ function ModeButton() {
       size="icon"
       variant="ghost"
       aria-label={dark ? 'Use light theme' : 'Use dark theme'}
+      title={dark ? 'Use light theme' : 'Use dark theme'}
       onClick={() => {
-        localStorage.setItem('theme', dark ? 'light' : 'dark')
-        setDark(!dark)
+        const next = dark ? 'light' : 'dark'
+        writeTheme(next)
+        setDark(next === 'dark')
       }}
     >
       {dark ? <Sun /> : <Moon />}
@@ -182,7 +255,7 @@ function SwitchTenant({ choices }: { choices: Tenant[] }) {
             <a
               className="flex items-center justify-between rounded-lg border p-3 hover:bg-muted"
               key={t.slug}
-              href={`/t/${encodeURIComponent(t.slug)}/users`}
+              href={`/t/${encodeURIComponent(t.slug)}/overview`}
             >
               {t.name}
               <span className="muted">{t.slug}</span>
@@ -192,7 +265,7 @@ function SwitchTenant({ choices }: { choices: Tenant[] }) {
             className="stack"
             onSubmit={(e) => {
               e.preventDefault()
-              location.assign(`/t/${new FormData(e.currentTarget).get('slug')}/users`)
+              location.assign(`/t/${new FormData(e.currentTarget).get('slug')}/overview`)
             }}
           >
             <Field label="Tenant slug">
@@ -207,6 +280,154 @@ function SwitchTenant({ choices }: { choices: Tenant[] }) {
         </div>
       </Dialog>
     </>
+  )
+}
+function safeAvatarUrl(raw: string | undefined) {
+  const value = String(raw ?? '').trim()
+  if (!value || value.length > 2048) return ''
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.hostname && !url.username && !url.password ? url.href : ''
+  } catch {
+    return ''
+  }
+}
+function initials(name: string | undefined, email: string) {
+  const clean = String(name ?? '').trim()
+  if (clean) {
+    const parts = clean.split(/\s+/).filter(Boolean)
+    return (parts.length > 1 ? parts[0][0] + parts[1][0] : clean.slice(0, 2)).toUpperCase()
+  }
+  return (email.trim().slice(0, 2) || 'U').toUpperCase()
+}
+function Avatar({ me, size = 'size-8' }: { me: Session; size?: string }) {
+  const [failed, setFailed] = useState(false)
+  const url = safeAvatarUrl(me.picture)
+  return (
+    <span
+      className={cn(
+        'grid shrink-0 place-items-center overflow-hidden rounded-full bg-primary/10 text-xs font-semibold text-brand',
+        size,
+      )}
+      aria-hidden="true"
+    >
+      {url && !failed ? (
+        <img
+          src={url}
+          alt=""
+          className="size-full object-cover"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        initials(me.name, me.email)
+      )}
+    </span>
+  )
+}
+function WorkspaceMenu({ choices }: { choices: Tenant[] }) {
+  const current = choices.find((choice) => choice.slug === tenantSlug) ?? choices[0]
+  const label = current?.name || tenantSlug || 'Tenant'
+  return (
+    <details className="relative">
+      <summary className="flex h-9 cursor-pointer list-none items-center gap-2 rounded-lg border bg-card px-3 text-sm font-medium shadow-xs transition-colors hover:bg-muted [&::-webkit-details-marker]:hidden">
+        <Building2 size={15} className="text-muted-foreground" />
+        <span className="max-w-40 truncate">{label}</span>
+        <span className="muted hidden max-w-32 truncate font-mono sm:inline">{current?.slug || tenantSlug}</span>
+        <ChevronsUpDown size={14} className="text-muted-foreground" />
+      </summary>
+      <div className="absolute top-full left-0 z-50 mt-2 w-80 rounded-xl border bg-card p-2 shadow-xl">
+        <p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Tenants</p>
+        {choices.length === 0 ? (
+          <p className="muted px-2 py-2">No other tenants available.</p>
+        ) : (
+          choices.map((choice) => (
+            <a
+              key={choice.slug}
+              href={`/t/${encodeURIComponent(choice.slug)}/overview`}
+              className="flex items-center justify-between gap-3 rounded-lg px-2 py-2 text-sm hover:bg-muted"
+            >
+              <span className="min-w-0">
+                <span className="block truncate font-medium">{choice.name}</span>
+                <span className="muted block truncate font-mono">{choice.slug}</span>
+              </span>
+              {choice.slug === tenantSlug && <Check size={15} className="shrink-0 text-brand" />}
+            </a>
+          ))
+        )}
+        <form
+          className="mt-2 border-t pt-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            const slug = String(new FormData(event.currentTarget).get('slug') ?? '').trim()
+            if (slug) location.assign(`/t/${encodeURIComponent(slug)}/overview`)
+          }}
+        >
+          <div className="flex gap-2">
+            <Input
+              name="slug"
+              aria-label="Switch to tenant slug"
+              placeholder="tenant-slug"
+              pattern="[a-z0-9][a-z0-9\-]{0,62}"
+              required
+              className="h-8 text-xs"
+            />
+            <Button type="submit" size="sm" variant="outline">
+              Switch
+            </Button>
+          </div>
+        </form>
+      </div>
+    </details>
+  )
+}
+function UserMenu({
+  me,
+  onAccount,
+}: {
+  me: Session
+  onAccount: () => void
+}) {
+  function close(event: MouseEvent) {
+    event.currentTarget.closest('details')?.removeAttribute('open')
+  }
+  return (
+    <details className="relative">
+      <summary
+        className="flex h-9 cursor-pointer list-none items-center gap-2 rounded-lg px-2 hover:bg-muted [&::-webkit-details-marker]:hidden"
+        aria-label="Account menu"
+      >
+        <Avatar me={me} />
+        <span className="hidden max-w-40 truncate text-sm font-medium md:inline">{me.email}</span>
+        <ChevronDown size={14} className="hidden text-muted-foreground md:inline" />
+      </summary>
+      <div className="absolute top-full right-0 z-50 mt-2 w-64 rounded-xl border bg-card p-2 shadow-xl">
+        <div className="flex items-center gap-3 rounded-lg px-2 py-2">
+          <Avatar me={me} size="size-9" />
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium">{me.name || me.email}</p>
+            <p className="muted truncate">{me.email}</p>
+          </div>
+        </div>
+        <div className="my-1 border-t" />
+        <button
+          type="button"
+          className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-muted"
+          onClick={(event) => {
+            close(event)
+            onAccount()
+          }}
+        >
+          <UserRound size={15} /> My account &amp; security
+        </button>
+        <button
+          type="button"
+          className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-destructive hover:bg-destructive/10"
+          onClick={signOutCurrent}
+        >
+          <LogOut size={15} /> Sign out
+        </button>
+      </div>
+    </details>
   )
 }
 function Captcha({ config }: { config: Config }) {
@@ -645,29 +866,49 @@ function Login({ config }: { config: Config }) {
     </form>
   )
 }
+function RolePill({ admin }: { admin: boolean }) {
+  return (
+    <span
+      className={cn(
+        'inline-flex h-7 items-center rounded-full border px-2.5 text-xs font-medium',
+        admin
+          ? 'border-primary/25 bg-primary/10 text-brand'
+          : 'border-border bg-muted text-muted-foreground',
+      )}
+      title={admin ? 'Tenant administrator' : 'Member account'}
+    >
+      {admin ? 'Admin' : 'Member'}
+    </span>
+  )
+}
+
 function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: () => void }) {
   useEffect(() => {
-    document.title = 'Account & Security · Klock.id'
+    document.title = 'My account & security · Klock.id'
   }, [])
   return (
     <div className="min-h-dvh bg-background">
-      <header className="border-b">
-        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-4 md:px-8">
+      <header className="sticky top-0 z-40 flex h-16 items-center gap-3 border-b bg-card/95 px-4 backdrop-blur md:px-6">
+        <a href={`${tenantBase}/account`} className="flex items-center" aria-label="Klock.id">
           <Brand />
-          <div className="flex items-center gap-2">
-            <span className="hidden text-xs text-muted-foreground sm:inline">{me.email}</span>
-            <ModeButton />
-            <Button variant="outline" size="sm" onClick={signOutCurrent}>
-              <LogOut size={15} /> Sign out
-            </Button>
-          </div>
+        </a>
+        <span className="hidden text-sm text-muted-foreground sm:inline">/</span>
+        <span className="hidden max-w-48 truncate text-sm font-medium sm:inline">
+          {tenantSlug || 'Account'}
+        </span>
+        <div className="ml-auto flex items-center gap-2">
+          <RolePill admin={false} />
+          <ModeButton />
+          <UserMenu me={me} onAccount={() => window.scrollTo({ top: 0, behavior: 'smooth' })} />
         </div>
       </header>
-      <main className="mx-auto max-w-5xl px-4 py-7 md:px-8 md:py-9">
+      <main className="mx-auto w-full max-w-5xl px-4 py-7 md:px-8 md:py-9">
         <div className="mb-7">
-          <h1>Account &amp; Security</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Manage your profile, workspaces, authentication factors, and active sessions.
+          <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Personal</p>
+          <h1 className="mt-1">My account &amp; security</h1>
+          <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
+            Manage your profile, authentication factors, passkeys, linked identities, and active
+            sessions.
           </p>
         </div>
         <Account me={me} onSessionChange={onSessionChange} />
@@ -687,172 +928,290 @@ function Console({
   choices: Tenant[]
   onSessionChange: () => void
 }) {
-  const [slug, setSlug] = useState(() => location.pathname.split('/').at(-1))
+  const [slug, setSlug] = useState(() => {
+    const raw = location.pathname.split('/').filter(Boolean).at(-1) || 'overview'
+    return pages.some((item) => item.key === raw) ? raw : 'overview'
+  })
   const [open, setOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(
+    () => localStorage.getItem('klock.sidebar.collapsed') === 'true',
+  )
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(Object.keys(groupDefs).map((key) => [key, true])),
+  )
   const isAccount = slug === 'account'
-  const page = pages.find((p) => p.key === slug) ?? pages[0]
+  const page = pages.find((item) => item.key === slug) ?? pages[0]
   const Page = page.view
+
   useEffect(() => {
     const onPop = () => {
-      setSlug(location.pathname.split('/').at(-1))
+      const raw = location.pathname.split('/').filter(Boolean).at(-1) || 'overview'
+      setSlug(pages.some((item) => item.key === raw) ? raw : 'overview')
       setOpen(false)
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
+
   useEffect(() => {
-    document.title = `${isAccount ? 'Account & Security' : page.title} · Klock.id`
+    document.title = `${page.title} · Klock.id`
     window.scrollTo(0, 0)
-  }, [isAccount, page])
-  const cloud = config.deploymentMode === 'cloud'
-  const plane = cloud && config.cloudControlPlaneUrl?.replace(/\/$/, '')
+  }, [page])
+
+  function persistCollapsed(value: boolean) {
+    setCollapsed(value)
+    localStorage.setItem('klock.sidebar.collapsed', String(value))
+  }
+
+  function navigate(key: string) {
+    const next = pages.find((item) => item.key === key) ?? pages[0]
+    if (next.key !== slug) history.pushState(null, '', `${tenantBase}/${next.key}`)
+    setSlug(next.key)
+    setOpen(false)
+    if (next.group !== 'top' && next.group !== 'personal') {
+      setOpenGroups((previous) => ({ ...previous, [next.group]: true }))
+    }
+  }
+
+  function toggleGroup(key: GroupKey) {
+    if (collapsed) {
+      persistCollapsed(false)
+      setOpenGroups((previous) => ({ ...previous, [key]: true }))
+      return
+    }
+    setOpenGroups((previous) => ({ ...previous, [key]: !previous[key] }))
+  }
+
+  const topItem = pages.find((item) => item.group === 'top') ?? pages[0]
+  const TopIcon = topItem.icon
+
   return (
-    <div id="admin-view" className="min-h-dvh">
+    <div id="admin-view" className="min-h-dvh bg-background">
+      <header className="sticky top-0 z-40 flex h-16 items-center gap-3 border-b bg-card/95 px-4 backdrop-blur md:px-6">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="lg:hidden"
+          aria-label="Open navigation"
+          onClick={() => setOpen(true)}
+        >
+          <Menu />
+        </Button>
+        <a
+          href={`${tenantBase}/overview`}
+          className="flex shrink-0 items-center"
+          aria-label="Klock.id dashboard"
+          onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            event.preventDefault()
+            navigate('overview')
+          }}
+        >
+          <Brand />
+        </a>
+        <span className="hidden h-6 w-px bg-border sm:block" />
+        <div className="hidden min-w-0 sm:block">
+          <WorkspaceMenu choices={choices} />
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          <RolePill admin />
+          <ModeButton />
+          <UserMenu me={me} onAccount={() => navigate('account')} />
+        </div>
+      </header>
       {open && (
         <button
-          className="fixed inset-0 z-20 bg-black/40 lg:hidden"
+          className="fixed inset-0 z-30 bg-black/40 lg:hidden"
           aria-label="Close navigation"
           onClick={() => setOpen(false)}
         />
       )}
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-30 flex w-62 flex-col overflow-y-auto border-r bg-sidebar transition-transform lg:translate-x-0',
+          'fixed top-16 bottom-0 left-0 z-30 flex w-64 flex-col border-r bg-sidebar transition-transform lg:translate-x-0',
+          collapsed ? 'lg:w-16' : 'lg:w-64',
           !open && '-translate-x-full',
         )}
+        aria-label="Administration navigation"
       >
-        <div className="flex h-16 shrink-0 items-center justify-between px-6">
-          <Brand />
+        <div
+          className={cn(
+            'flex h-12 shrink-0 items-center gap-2 border-b px-3',
+            collapsed && 'lg:justify-center',
+          )}
+        >
+          {!collapsed && (
+            <span className="text-xs font-medium text-muted-foreground">Navigation</span>
+          )}
           <Button
             variant="ghost"
             size="icon"
-            className="lg:hidden"
+            className="ml-auto hidden size-8 lg:inline-flex"
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            onClick={() => persistCollapsed(!collapsed)}
+          >
+            {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="ml-auto size-8 lg:hidden"
             aria-label="Close menu"
             onClick={() => setOpen(false)}
           >
-            <X />
+            <X size={16} />
           </Button>
         </div>
-        {cloud && (
-          <div className="mx-4 mt-3">
-            <SwitchTenant choices={choices} />
-          </div>
-        )}
-        <nav className="flex-1 px-3 pb-4">
-          {pages.map((item, i) => (
-            <div key={item.key}>
-              {item.group !== pages[i - 1]?.group && (
-                <p className="mt-6 mb-2 px-3 text-xs font-medium text-muted-foreground">{item.group}</p>
-              )}
-              <a
-                href={`${tenantBase}/${item.key}`}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-                  e.preventDefault()
-                  if (slug !== item.key) history.pushState(null, '', e.currentTarget.href)
-                  setSlug(item.key)
-                  setOpen(false)
-                }}
-                aria-current={item === page ? 'page' : undefined}
-                className={cn(
-                  'mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium',
-                  item === page ? 'bg-primary/10 text-brand' : 'text-foreground/80 hover:bg-muted',
-                )}
-              >
-                <item.icon size={17} strokeWidth={1.8} />
-                {item.title}
-              </a>
-            </div>
-          ))}
-          {plane && (
-            <div className="mt-5 border-t pt-4">
-              {[
-                ['Billing', 'billing'],
-                ['Custom domains', 'custom-domains'],
-              ].map(([label, path]) => (
-                <a
-                  key={path}
-                  className="flex items-center justify-between rounded-lg px-3 py-2.5 text-sm hover:bg-muted"
-                  href={`${plane}/t/${tenantSlug}/${path}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {label}
-                  <ExternalLink size={14} />
-                </a>
-              ))}
-            </div>
-          )}
-        </nav>
-        <div className="flex items-center gap-2 border-t p-4">
+        <nav className="flex-1 overflow-y-auto px-2 py-3">
           <a
-            href={`${tenantBase}/account`}
-            onClick={(e) => {
-              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-              e.preventDefault()
-              if (slug !== 'account') history.pushState(null, '', e.currentTarget.href)
-              setSlug('account')
-              setOpen(false)
+            href={`${tenantBase}/${topItem.key}`}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+              event.preventDefault()
+              navigate(topItem.key)
             }}
-            className="flex min-w-0 grow items-center gap-2 rounded-lg p-1 hover:bg-muted"
-            title="Account & Security"
+            aria-current={page.key === topItem.key ? 'page' : undefined}
+            title={collapsed ? topItem.title : undefined}
+            className={cn(
+              'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
+              collapsed && 'lg:justify-center lg:px-2',
+              page.key === topItem.key
+                ? 'bg-primary/10 text-brand'
+                : 'text-foreground/80 hover:bg-muted',
+            )}
           >
-            <span className="grid size-9 shrink-0 place-items-center rounded-full bg-primary/10 text-sm font-semibold text-brand">
-              {me.email.slice(0, 2).toUpperCase()}
-            </span>
-            <div className="min-w-0 grow">
-              <p className="truncate text-sm font-medium" title={me.email}>
-                {me.email}
-              </p>
-              <p className="text-xs text-muted-foreground">Administrator</p>
-            </div>
+            <TopIcon size={17} strokeWidth={1.8} />
+            {!collapsed && <span className="truncate">{topItem.title}</span>}
           </a>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Sign out"
-            title="Sign out"
-            onClick={signOutCurrent}
-          >
-            <LogOut size={16} />
-          </Button>
+          {(Object.keys(groupDefs) as GroupKey[]).map((key) => {
+            const group = groupDefs[key]
+            const GroupIcon = group.icon
+            const items = pages.filter((item) => item.group === key)
+            const active = items.some((item) => item.key === page.key)
+            const expanded = Boolean(openGroups[key])
+            return (
+              <div key={key} className="mt-3">
+                {collapsed ? (
+                  <button
+                    type="button"
+                    title={group.title}
+                    aria-label={group.title}
+                    onClick={() => toggleGroup(key)}
+                    className={cn(
+                      'flex w-full items-center justify-center rounded-lg px-2 py-2.5 text-sm transition-colors',
+                      active ? 'bg-primary/10 text-brand' : 'text-foreground/70 hover:bg-muted',
+                    )}
+                  >
+                    <GroupIcon size={18} strokeWidth={1.8} />
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      onClick={() => toggleGroup(key)}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-muted"
+                      title={`${group.title}: ${group.hint}`}
+                    >
+                      <GroupIcon size={14} />
+                      <span className="grow text-left">{group.title}</span>
+                      <ChevronDown
+                        size={13}
+                        className={cn('transition-transform', !expanded && '-rotate-90')}
+                      />
+                    </button>
+                    {expanded && (
+                      <div className="mt-1 space-y-0.5">
+                        {items.map((item) => {
+                          const Icon = item.icon
+                          return (
+                            <a
+                              key={item.key}
+                              href={`${tenantBase}/${item.key}`}
+                              onClick={(event) => {
+                                if (
+                                  event.metaKey ||
+                                  event.ctrlKey ||
+                                  event.shiftKey ||
+                                  event.altKey
+                                )
+                                  return
+                                event.preventDefault()
+                                navigate(item.key)
+                              }}
+                              aria-current={page.key === item.key ? 'page' : undefined}
+                              className={cn(
+                                'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+                                page.key === item.key
+                                  ? 'bg-primary/10 font-medium text-brand'
+                                  : 'text-foreground/80 hover:bg-muted',
+                              )}
+                            >
+                              <Icon size={16} strokeWidth={1.8} />
+                              <span className="truncate">{item.title}</span>
+                            </a>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )
+          })}
+        </nav>
+        <div className="border-t p-2">
+          {collapsed ? (
+            <button
+              type="button"
+              title="My account & security"
+              aria-label="My account & security"
+              onClick={() => navigate('account')}
+              className="flex w-full items-center justify-center rounded-lg p-2 hover:bg-muted"
+            >
+              <Avatar me={me} size="size-8" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigate('account')}
+              className={cn(
+                'flex w-full items-center gap-2 rounded-lg p-2 text-left hover:bg-muted',
+                isAccount && 'bg-primary/10',
+              )}
+            >
+              <Avatar me={me} size="size-8" />
+              <span className="min-w-0 grow">
+                <span className="block truncate text-sm font-medium">{me.name || me.email}</span>
+                <span className="muted block truncate">My account &amp; security</span>
+              </span>
+            </button>
+          )}
         </div>
       </aside>
-      <main className="lg:ml-62">
-        <header className="border-b">
-          <div className="mx-auto flex h-16 max-w-7xl items-center gap-2 px-4 md:px-8">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="lg:hidden"
-              aria-label="Open navigation"
-              onClick={() => setOpen(true)}
-            >
-              <Menu />
-            </Button>
-            <span className="text-sm text-muted-foreground">
-              {isAccount ? 'Personal' : page.group}
-            </span>
-            <ChevronDown size={14} className="-rotate-90 text-muted-foreground" />
-            <span className="grow text-sm font-medium">
-              {isAccount ? 'Account & Security' : page.title}
-            </span>
-            <ModeButton />
-          </div>
-        </header>
-        <div className="mx-auto max-w-7xl px-4 py-7 md:px-8 md:py-9">
+      <div className={cn('transition-[margin]', collapsed ? 'lg:ml-16' : 'lg:ml-64')}>
+        <main className="mx-auto w-full max-w-7xl px-4 py-7 md:px-8 md:py-9">
           <div className="mb-7">
-            <h1>{isAccount ? 'Account & Security' : page.title}</h1>
-            <p className="mt-1 text-sm text-muted-foreground">
+            <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
               {isAccount
-                ? 'Manage your personal sessions, passkeys, MFA factors, and credentials.'
-                : page.description}
+                ? 'Personal'
+                : page.group === 'top'
+                  ? 'Tenant'
+                  : groupDefs[page.group as GroupKey]?.title}
             </p>
+            <h1 className="mt-1">{page.title}</h1>
+            <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{page.description}</p>
           </div>
-          {isAccount ? <Account me={me} onSessionChange={onSessionChange} /> : <Page />}
-        </div>
-      </main>
+          {isAccount ? (
+            <Account me={me} onSessionChange={onSessionChange} />
+          ) : page.key === 'overview' ? (
+            <Overview config={config} me={me} choices={choices} navigate={navigate} />
+          ) : (
+            <Page navigate={navigate} />
+          )}
+        </main>
+      </div>
     </div>
   )
 }
@@ -874,14 +1233,14 @@ function App() {
           return
         }
         if (!tenantSlug && (required === false || location.pathname === '/setup')) {
-          location.replace(required === false ? '/t/default/users' : '/')
+          location.replace(required === false ? '/t/default/overview' : '/')
           return
         }
       }
       const cfg = await unwrap(api.GET('/api/v1/system/config'))
       if (!tenantSlug) {
         location.replace(
-          `/t/${cfg.deploymentMode === 'standalone' ? 'default' : encodeURIComponent(cfg.defaultTenant)}/users`,
+          `/t/${cfg.deploymentMode === 'standalone' ? 'default' : encodeURIComponent(cfg.defaultTenant)}/overview`,
         )
         return
       }
