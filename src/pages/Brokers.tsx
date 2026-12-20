@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Download, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Check, Copy, Download, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { api, tenantBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
@@ -17,6 +17,8 @@ import {
 
 type Broker = components['schemas']['Broker']
 type Protocol = Broker['protocol']
+type Organization = components['schemas']['AdminOrganization']
+type DomainVerification = components['schemas']['DomainVerification']
 type Action = { kind: 'save'; broker?: Broker } | { kind: 'delete'; broker: Broker }
 
 const protocols: Record<Protocol, string> = {
@@ -27,10 +29,17 @@ const protocols: Record<Protocol, string> = {
   saml: 'SAML 2.0',
 }
 
-function BrokerFields({ broker }: { broker?: Broker }) {
+function BrokerFields({
+  broker,
+  organizations,
+}: {
+  broker?: Broker
+  organizations: Organization[]
+}) {
   const [protocol, setProtocol] = useState<Protocol>(broker?.protocol ?? 'google')
   const [slug, setSlug] = useState(broker?.slug ?? '')
   const custom = protocol === 'oidc' || protocol === 'oauth2'
+  const enterprise = protocol === 'oidc' || protocol === 'saml'
   return (
     <>
       <Field label="Provider">
@@ -62,17 +71,46 @@ function BrokerFields({ broker }: { broker?: Broker }) {
           placeholder="work"
         />
       </Field>
-      <Field
-        label="Verified email domains (optional)"
-        hint="Comma- or space-separated domains routed to this provider during pre-auth discovery (e.g. acmecorp.com)."
-      >
-        <Input
-          name="emailDomains"
-          defaultValue={broker?.emailDomains?.join(', ') ?? ''}
-          placeholder="acmecorp.com"
-          spellCheck={false}
+      <label className="flex items-start gap-3">
+        <input
+          type="checkbox"
+          name="enabled"
+          defaultChecked={broker?.enabled ?? true}
+          className="mt-1 size-4 accent-primary"
         />
-      </Field>
+        <span>
+          Provider enabled
+          <span className="muted block">Disabled providers stay configured but cannot be used to sign in.</span>
+        </span>
+      </label>
+      {enterprise && (
+        <>
+          <Field
+            label="Organization (optional)"
+            hint="Bind this provider to one organization in the tenant."
+          >
+            <Select name="organizationId" defaultValue={broker?.organizationId ?? ''}>
+              <option value="">No organization binding</option>
+              {organizations.map((org) => (
+                <option key={org.id} value={org.id}>
+                  {org.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field
+            label="Verified email domains (optional)"
+            hint="Comma- or space-separated domains routed to this provider during pre-auth discovery. Verify DNS ownership below before adding a domain."
+          >
+            <Input
+              name="emailDomains"
+              defaultValue={broker?.emailDomains?.join(', ') ?? ''}
+              placeholder="acmecorp.com"
+              spellCheck={false}
+            />
+          </Field>
+        </>
+      )}
       {protocol === 'saml' ? (
         <>
           <Field
@@ -193,6 +231,9 @@ function BrokerFields({ broker }: { broker?: Broker }) {
 
 export function Brokers() {
   const { data, loading, error, reload } = useLoad(() => unwrap(api.GET('/api/v1/admin/brokers')))
+  const organizations = useLoad(() =>
+    unwrap(api.GET('/api/v1/admin/organizations')).catch(() => [] as Organization[]),
+  )
   const [action, setAction] = useState<Action>()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
@@ -226,7 +267,10 @@ export function Brokers() {
           .split(/[\s,]+/)
           .map((d) => d.trim().toLowerCase())
           .filter(Boolean)
-        const body: Broker = { protocol, slug, emailDomains }
+        const body: Broker = { protocol, slug, emailDomains, enabled: form.has('enabled') }
+        if (protocol === 'saml' || protocol === 'oidc') {
+          body.organizationId = text('organizationId') || '00000000-0000-0000-0000-000000000000'
+        }
         if (protocol === 'saml') {
           const file = form.get('metadata')
           if (!(file instanceof File) || !file.size) throw new Error('Select a non-empty XML file.')
@@ -366,6 +410,7 @@ export function Brokers() {
           </div>
         )}
       </Card>
+      <DomainVerificationCard brokers={data ?? []} onVerified={reload} />
       {action && (
         <Dialog
           open
@@ -387,7 +432,7 @@ export function Brokers() {
                 through this connection. Slugs with linked identities cannot be reused.
               </p>
             ) : (
-              <BrokerFields broker={action.broker} />
+              <BrokerFields broker={action.broker} organizations={organizations.data ?? []} />
             )}
             {failure && <Alert>{failure}</Alert>}
             <div className="actions">
@@ -406,5 +451,139 @@ export function Brokers() {
         </Dialog>
       )}
     </div>
+  )
+}
+
+function CopyValue({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false)
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      setCopied(false)
+    }
+  }
+  return (
+    <Button type="button" size="sm" variant="outline" onClick={() => void copy()}>
+      {copied ? <Check size={14} /> : <Copy size={14} />}
+      {copied ? 'Copied' : 'Copy'}
+    </Button>
+  )
+}
+
+function DomainVerificationCard({
+  brokers,
+  onVerified,
+}: {
+  brokers: Broker[]
+  onVerified: () => void
+}) {
+  const [domain, setDomain] = useState('')
+  const [brokerSlug, setBrokerSlug] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [result, setResult] = useState<DomainVerification>()
+  const routable = brokers.filter(
+    (broker) => broker.protocol === 'oidc' || broker.protocol === 'saml',
+  )
+
+  async function verify(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      const verified = await unwrap(
+        api.POST('/api/v1/admin/domain-verifications', {
+          body: {
+            domain: domain.trim(),
+            ...(brokerSlug ? { brokerSlug } : {}),
+          },
+        }),
+      )
+      setResult(verified)
+      if (verified.verified) onVerified()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not verify the email domain.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card className="stack p-5">
+      <div>
+        <h2 className="flex items-center gap-2 font-semibold">
+          <ShieldCheck size={18} /> Email domain verification
+        </h2>
+        <p className="muted mt-1">
+          Prove ownership of a corporate domain with a DNS TXT record before routing sign-ins to an
+          enterprise SAML or OIDC provider. Verification is tenant-scoped.
+        </p>
+      </div>
+      <form className="flex flex-wrap items-end gap-2" onSubmit={verify}>
+        <Field label="Email domain">
+          <Input
+            value={domain}
+            onChange={(event) => setDomain(event.target.value)}
+            placeholder="acmecorp.com"
+            spellCheck={false}
+            required
+          />
+        </Field>
+        <Field label="Route to provider (optional)" hint="Leave empty to verify now and assign later.">
+          <Select
+            value={brokerSlug}
+            onChange={(event) => setBrokerSlug(event.target.value)}
+            className="min-w-44"
+          >
+            <option value="">Verify only</option>
+            {routable.map((broker) => (
+              <option key={broker.slug} value={broker.slug}>
+                {broker.slug}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Button type="submit" variant="outline" disabled={busy}>
+          {busy ? 'Checking DNS…' : result ? 'Check verification' : 'Generate TXT record'}
+        </Button>
+      </form>
+      {error && <Alert>{error}</Alert>}
+      {result && (
+        <div className="stack rounded-lg border bg-muted/30 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={result.verified ? 'success' : 'secondary'}>
+              {result.verified ? 'Verified' : 'Pending DNS'}
+            </Badge>
+            <span className="font-medium">{result.domain}</span>
+            {result.brokerSlug && <span className="muted">→ {result.brokerSlug}</span>}
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="grid min-w-0 gap-1 rounded-lg border bg-card p-3">
+              <span className="muted text-xs">TXT record name</span>
+              <div className="flex items-center gap-2">
+                <code className="min-w-0 flex-1 break-all text-xs">{result.txtName}</code>
+                <CopyValue value={result.txtName} />
+              </div>
+            </div>
+            <div className="grid min-w-0 gap-1 rounded-lg border bg-card p-3">
+              <span className="muted text-xs">TXT record value</span>
+              <div className="flex items-center gap-2">
+                <code className="min-w-0 flex-1 break-all text-xs">{result.txtValue}</code>
+                <CopyValue value={result.txtValue} />
+              </div>
+            </div>
+          </div>
+          {!result.verified && (
+            <p className="muted">
+              Add the TXT record at your DNS provider, wait for propagation, then choose{' '}
+              <strong>Check verification</strong>.
+            </p>
+          )}
+        </div>
+      )}
+    </Card>
   )
 }
