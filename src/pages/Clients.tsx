@@ -524,6 +524,139 @@ function CopyValue({ label, value }: { label: string; value: string }) {
   )
 }
 
+function ClientReview({ body }: { body: components['schemas']['ClientInput'] }) {
+  const rows: [string, string][] = [
+    ['Client name', body.name || '—'],
+    ['Client ID', body.clientId || '—'],
+    ['Authentication', body.confidential ? 'Confidential (client secret)' : 'Public · PKCE'],
+    ['Token auth method', body.tokenEndpointAuthMethod ?? '—'],
+    ['PKCE', body.requirePkce ? 'S256 required' : 'Optional (legacy RPs)'],
+    ['Grant types', (body.grantTypes ?? []).join(', ') || '—'],
+    ['Scopes', (body.scopes ?? []).join(', ') || '—'],
+  ]
+  if (body.redirectUris?.length) rows.push(['Redirect URIs', body.redirectUris.join('\n')])
+  if (body.postLogoutRedirectUris?.length) {
+    rows.push(['Post-logout redirect URIs', body.postLogoutRedirectUris.join('\n')])
+  }
+  return (
+    <div className="stack rounded-lg border bg-muted/40 p-4 text-sm">
+      <h3 className="font-semibold">Review application</h3>
+      <div className="grid gap-2">
+        {rows.map(([label, value]) => (
+          <div key={label} className="grid gap-1 sm:grid-cols-[180px_1fr]">
+            <span className="muted text-xs">{label}</span>
+            <code className="whitespace-pre-wrap break-all text-xs">{value}</code>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function base64Url(bytes: Uint8Array) {
+  let binary = ''
+  bytes.forEach((byte) => {
+    binary += String.fromCharCode(byte)
+  })
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+async function pkceChallenge(verifier: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+  return base64Url(new Uint8Array(digest))
+}
+
+function buildClientExamples(client: Client, preset: PresetKey, issuer: string) {
+  const primary = buildCreatedSnippet(client, preset, issuer)
+  const clientId = client.clientId || 'your-client-id'
+  const grants = client.grantTypes ?? []
+  const isM2M = preset === 'm2m' || (grants.includes('client_credentials') && !grants.includes('authorization_code'))
+  const method =
+    client.tokenEndpointAuthMethod ??
+    (client.confidential === false ? 'none' : 'client_secret_basic')
+  const redirect = client.redirectUris?.[0] ?? 'https://app.example.com/callback'
+  const examples: { label: string; code: string }[] = []
+  if (isM2M) {
+    examples.push({ label: 'curl', code: primary })
+    examples.push({
+      label: 'Go',
+      code: method === 'client_secret_post'
+        ? `tokenURL := ${JSON.stringify(`${issuer}/oauth2/token`)}
+form := url.Values{"grant_type": {"client_credentials"}}
+form.Set("client_id", ${JSON.stringify(clientId)})
+form.Set("client_secret", os.Getenv("KLOCK_CLIENT_SECRET"))
+req, _ := http.NewRequest("POST", tokenURL, strings.NewReader(form.Encode()))
+req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+resp, _ := http.DefaultClient.Do(req)`
+        : `tokenURL := ${JSON.stringify(`${issuer}/oauth2/token`)}
+form := url.Values{"grant_type": {"client_credentials"}}
+req, _ := http.NewRequest("POST", tokenURL, strings.NewReader(form.Encode()))
+req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+req.SetBasicAuth(${JSON.stringify(clientId)}, os.Getenv("KLOCK_CLIENT_SECRET"))
+resp, _ := http.DefaultClient.Do(req)`,
+    })
+    examples.push({
+      label: 'Python',
+      code: `import os, httpx
+token = httpx.post(
+    ${JSON.stringify(`${issuer}/oauth2/token`)},
+    ${method === 'client_secret_post'
+      ? `data={"grant_type": "client_credentials", "client_id": ${JSON.stringify(clientId)}, "client_secret": os.environ["KLOCK_CLIENT_SECRET"]},`
+      : `auth=(${JSON.stringify(clientId)}, os.environ["KLOCK_CLIENT_SECRET"]), data={"grant_type": "client_credentials"},`}
+).json()`,
+    })
+    return examples
+  }
+  if (preset === 'spa' || client.confidential === false) {
+    examples.push({ label: 'JavaScript (PKCE)', code: primary })
+    examples.push({
+      label: 'React (PKCE)',
+      code: `const authUrl = new URL(${JSON.stringify(`${issuer}/oauth2/authorize`)});
+authUrl.searchParams.set('response_type', 'code');
+authUrl.searchParams.set('client_id', ${JSON.stringify(clientId)});
+authUrl.searchParams.set('redirect_uri', ${JSON.stringify(redirect)});
+authUrl.searchParams.set('scope', ${JSON.stringify(client.scopes?.join(' ') || 'openid profile email')});
+authUrl.searchParams.set('code_challenge', await s256Challenge(verifier));
+authUrl.searchParams.set('code_challenge_method', 'S256');
+window.location.assign(authUrl.toString());`,
+    })
+    return examples
+  }
+  examples.push({ label: 'Next.js (server-side BFF)', code: primary })
+  examples.push({
+    label: 'Go',
+    code: method === 'client_secret_post'
+      ? `form := url.Values{
+    "grant_type": {"authorization_code"},
+    "code": {code},
+    "redirect_uri": {${JSON.stringify(redirect)}},
+}
+form.Set("client_id", ${JSON.stringify(clientId)})
+form.Set("client_secret", os.Getenv("KLOCK_CLIENT_SECRET"))
+req, _ := http.NewRequest("POST", ${JSON.stringify(`${issuer}/oauth2/token`)}, strings.NewReader(form.Encode()))
+req.Header.Set("Content-Type", "application/x-www-form-urlencoded")`
+      : `form := url.Values{
+    "grant_type": {"authorization_code"},
+    "code": {code},
+    "redirect_uri": {${JSON.stringify(redirect)}},
+}
+req, _ := http.NewRequest("POST", ${JSON.stringify(`${issuer}/oauth2/token`)}, strings.NewReader(form.Encode()))
+req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+req.SetBasicAuth(${JSON.stringify(clientId)}, os.Getenv("KLOCK_CLIENT_SECRET"))`,
+  })
+  examples.push({
+    label: 'Python',
+    code: `import os, httpx
+token = httpx.post(
+    ${JSON.stringify(`${issuer}/oauth2/token`)},
+    ${method === 'client_secret_post'
+      ? `data={"grant_type": "authorization_code", "code": code, "redirect_uri": ${JSON.stringify(redirect)}, "client_id": ${JSON.stringify(clientId)}, "client_secret": os.environ["KLOCK_CLIENT_SECRET"]},`
+      : `auth=(${JSON.stringify(clientId)}, os.environ["KLOCK_CLIENT_SECRET"]), data={"grant_type": "authorization_code", "code": code, "redirect_uri": ${JSON.stringify(redirect)}},`}
+).json()`,
+  })
+  return examples
+}
+
 function buildCreatedSnippet(client: Client, preset: PresetKey, issuer: string) {
   const clientId = client.clientId || 'your-client-id'
   const grants = client.grantTypes ?? []
@@ -609,7 +742,31 @@ function ClientCreatedCard({
   onDismiss: () => void
 }) {
   const issuer = location.origin + tenantBase
-  const snippet = buildCreatedSnippet(created.client, created.preset, issuer)
+  const examples = buildClientExamples(created.client, created.preset, issuer)
+  const interactive = (created.client.grantTypes ?? []).includes('authorization_code')
+  const [testStatus, setTestStatus] = useState('')
+  async function testSignIn() {
+    const redirect = created.client.redirectUris?.[0]
+    if (!redirect) {
+      setTestStatus('Add a redirect URI before testing sign-in.')
+      return
+    }
+    const url = new URL(`${issuer}/oauth2/authorize`)
+    url.searchParams.set('response_type', 'code')
+    url.searchParams.set('client_id', created.client.clientId)
+    url.searchParams.set('redirect_uri', redirect)
+    url.searchParams.set('scope', (created.client.scopes ?? ['openid']).join(' '))
+    url.searchParams.set('state', crypto.randomUUID())
+    const requirePkce = created.client.confidential === false || created.client.requirePkce !== false
+    if (requirePkce) {
+      const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)))
+      sessionStorage.setItem(`klock_pkce_${created.client.clientId}`, verifier)
+      url.searchParams.set('code_challenge', await pkceChallenge(verifier))
+      url.searchParams.set('code_challenge_method', 'S256')
+    }
+    window.open(url.toString(), '_blank', 'noopener,noreferrer')
+    setTestStatus('Authorization request opened in a new tab. Complete sign-in at your redirect URI.')
+  }
   return (
     <Card className="stack p-4">
       <div className="flex items-center justify-between gap-2">
@@ -633,11 +790,26 @@ function ClientCreatedCard({
         </p>
       )}
       <div className="grid gap-1.5">
-        <span className="text-sm font-medium">Integration snippet</span>
-        <pre className="overflow-auto rounded-lg bg-muted p-3 text-xs">
-          <code>{snippet}</code>
-        </pre>
+        <span className="text-sm font-medium">Integration examples</span>
+        <div className="grid gap-2">
+          {examples.map((example) => (
+            <details key={example.label} className="rounded-lg border bg-muted/30 p-3">
+              <summary className="cursor-pointer text-sm font-medium">{example.label}</summary>
+              <pre className="mt-2 overflow-auto text-xs">
+                <code>{example.code}</code>
+              </pre>
+            </details>
+          ))}
+        </div>
       </div>
+      {interactive && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => void testSignIn()}>
+            Test sign-in
+          </Button>
+          {testStatus && <span className="muted text-xs">{testStatus}</span>}
+        </div>
+      )}
     </Card>
   )
 }
@@ -652,12 +824,14 @@ export function Clients() {
     secret?: string
     preset: PresetKey
   }>()
+  const [review, setReview] = useState<components['schemas']['ClientInput']>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   function open(next?: Action) {
     if (busy) return
     setError('')
+    setReview(undefined)
     if (next?.kind === 'client' && !next.client) setClientPreset('web')
     setAction(next)
   }
@@ -671,68 +845,85 @@ export function Clients() {
     const redirectUris = readUriLines(text('redirectUris'))
     const postLogoutRedirectUris = readUriLines(text('postLogoutRedirectUris'))
     const codeEnabled = grants.includes('authorization_code')
+    let body: components['schemas']['ClientInput'] | undefined
     if (action.kind === 'client') {
-      const redirectProblem = validateUriText(redirectUris.join('\n'), codeEnabled, codeEnabled)
-      if (redirectProblem) {
-        setError(redirectProblem)
-        return
-      }
-      const postLogoutProblem = codeEnabled
-        ? validateUriText(postLogoutRedirectUris.join('\n'), false, false)
-        : ''
-      if (postLogoutProblem) {
-        setError(postLogoutProblem)
-        return
+      if (!action.client && review) {
+        body = review
+      } else {
+        const redirectProblem = validateUriText(redirectUris.join('\n'), codeEnabled, codeEnabled)
+        if (redirectProblem) {
+          setError(redirectProblem)
+          return
+        }
+        const postLogoutProblem = codeEnabled
+          ? validateUriText(postLogoutRedirectUris.join('\n'), false, false)
+          : ''
+        if (postLogoutProblem) {
+          setError(postLogoutProblem)
+          return
+        }
+        const scopes = [
+          ...form.getAll('scope').map(String),
+          ...text('customScopes').split(/[\s,]+/).filter(Boolean),
+        ]
+        const { client } = action
+        const confidential = client ? client.confidential : form.get('confidential') === 'on'
+        const tokenEndpointAuthMethod: TokenMethod = confidential
+          ? ((text('tokenEndpointAuthMethod') as TokenMethod) || 'client_secret_basic')
+          : 'none'
+        const requirePkce = confidential ? form.get('requirePkce') === 'on' : true
+        body = {
+          name: text('name'),
+          clientId: client ? client.clientId : text('clientId'),
+          confidential,
+          grantTypes: grants,
+          scopes: Array.from(new Set(scopes)),
+          redirectUris: codeEnabled ? redirectUris : [],
+          postLogoutRedirectUris: codeEnabled ? postLogoutRedirectUris : [],
+          requirePkce,
+          tokenEndpointAuthMethod,
+        }
+        if (!client) {
+          setError('')
+          setReview(body)
+          return
+        }
       }
     }
-    const scopes = [
-      ...form.getAll('scope').map(String),
-      ...text('customScopes').split(/[\s,]+/).filter(Boolean),
-    ]
     setBusy(true)
     setError('')
     try {
       switch (action.kind) {
         case 'client': {
           const { client } = action
-          const confidential = client ? client.confidential : form.get('confidential') === 'on'
-          const tokenEndpointAuthMethod: TokenMethod = confidential
-            ? ((text('tokenEndpointAuthMethod') as TokenMethod) || 'client_secret_basic')
-            : 'none'
-          const requirePkce = confidential ? form.get('requirePkce') === 'on' : true
-          const body: components['schemas']['ClientInput'] = {
-            name: text('name'),
-            clientId: client ? client.clientId : text('clientId'),
-            confidential,
-            grantTypes: grants,
-            scopes: Array.from(new Set(scopes)),
-            redirectUris: codeEnabled ? redirectUris : [],
-            postLogoutRedirectUris: codeEnabled ? postLogoutRedirectUris : [],
-            requirePkce,
-            tokenEndpointAuthMethod,
-          }
+          const finalBody = body
+          if (!finalBody) break
           if (client) {
             await unwrap(
-              api.PUT('/api/v1/admin/clients/{id}', { params: { path: { id: client.id } }, body }),
+              api.PUT('/api/v1/admin/clients/{id}', {
+                params: { path: { id: client.id } },
+                body: finalBody,
+              }),
             )
           } else {
-            const created = await unwrap(api.POST('/api/v1/admin/clients', { body }))
+            const created = await unwrap(api.POST('/api/v1/admin/clients', { body: finalBody }))
             setCreatedClient({
               client: {
                 id: '',
-                clientId: body.clientId,
-                name: body.name,
-                confidential: body.confidential,
-                grantTypes: body.grantTypes,
-                redirectUris: body.redirectUris,
-                scopes: body.scopes,
-                requirePkce: body.requirePkce ?? true,
-                postLogoutRedirectUris: body.postLogoutRedirectUris ?? [],
-                tokenEndpointAuthMethod: body.tokenEndpointAuthMethod,
+                clientId: finalBody.clientId,
+                name: finalBody.name,
+                confidential: finalBody.confidential,
+                grantTypes: finalBody.grantTypes,
+                redirectUris: finalBody.redirectUris,
+                scopes: finalBody.scopes,
+                requirePkce: finalBody.requirePkce ?? true,
+                postLogoutRedirectUris: finalBody.postLogoutRedirectUris ?? [],
+                tokenEndpointAuthMethod: finalBody.tokenEndpointAuthMethod,
               },
               secret: created.secret,
               preset: clientPreset,
             })
+            setReview(undefined)
           }
           clients.reload()
           break
@@ -906,11 +1097,16 @@ export function Clients() {
         >
           <form className="stack" onSubmit={submit}>
             {action.kind === 'client' && (
-              <ClientFields
-                client={action.client}
-                preset={clientPreset}
-                onPresetChange={setClientPreset}
-              />
+              <>
+                <div hidden={!!review}>
+                  <ClientFields
+                    client={action.client}
+                    preset={clientPreset}
+                    onPresetChange={setClientPreset}
+                  />
+                </div>
+                {review && <ClientReview body={review} />}
+              </>
             )}
             {action.kind === 'delete' && (
               <p>
@@ -926,6 +1122,16 @@ export function Clients() {
             )}
             {error && <Alert>{error}</Alert>}
             <div className="actions">
+              {review && action.kind === 'client' && !action.client && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setReview(undefined)}
+                >
+                  Back to edit
+                </Button>
+              )}
               <Button type="button" variant="outline" disabled={busy} onClick={() => open()}>
                 Cancel
               </Button>
@@ -936,8 +1142,12 @@ export function Clients() {
               >
                 {busy
                   ? 'Saving…'
-                  : action.kind === 'client' && action.client
-                    ? 'Save changes'
+                  : action.kind === 'client'
+                    ? action.client
+                      ? 'Save changes'
+                      : review
+                        ? 'Create client'
+                        : 'Review & create'
                     : titles[action.kind]}
               </Button>
             </div>
