@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { ExternalLink, KeyRound, RotateCw, ShieldCheck, SlidersHorizontal } from 'lucide-react'
+import { ExternalLink, KeyRound, RotateCw, ShieldCheck } from 'lucide-react'
 import { api, RequestError, tenantBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
@@ -17,11 +17,9 @@ import {
 } from '../components/ui'
 
 type Policy = components['schemas']['SecurityPolicy']
-type Features = components['schemas']['TenantFeatures']['features']
 
 export function Security() {
   const policy = useLoad(() => unwrap(api.GET('/api/v1/admin/security')))
-  const features = useLoad(() => unwrap(api.GET('/api/v1/admin/features')))
   return (
     <div className="stack">
       {policy.error && (
@@ -34,15 +32,6 @@ export function Security() {
       )}
       {policy.loading && <Loading />}
       {policy.data && <PolicyEditor initial={policy.data} />}
-      {features.error && (
-        <Alert>
-          {features.error}{' '}
-          <button className="link" onClick={features.reload}>
-            Retry
-          </button>
-        </Alert>
-      )}
-      {features.data && <FeaturesEditor initial={features.data.features} />}
       <SigningKeys />
     </div>
   )
@@ -171,7 +160,7 @@ function PolicyEditor({ initial }: { initial: Policy }) {
             <span>
               Enable SMS passwordless OTP
               <span className="muted block">
-                Allow phone number sign-in when an SMS provider is configured on the server.
+                Allow phone number sign-in when an SMS provider is configured under Email &amp; SMS.
               </span>
             </span>
           </label>
@@ -366,77 +355,6 @@ function PolicyEditor({ initial }: { initial: Policy }) {
             </span>
           )}
           <Button type="submit">{saving ? 'Saving…' : 'Save settings'}</Button>
-        </div>
-      </fieldset>
-    </form>
-  )
-}
-
-const featureLabels: Record<string, { label: string; description: string }> = {
-  multiTenancy: { label: 'Multi-tenancy', description: 'Allow organizations and multi-tenant isolation.' },
-  enterpriseSSO: { label: 'Enterprise SSO', description: 'Enable SAML and OIDC identity brokering.' },
-  accountLinking: { label: 'Account linking', description: 'Allow linking secondary identities to existing accounts.' },
-  mfa: { label: 'Multi-factor authentication', description: 'Allow TOTP, Email OTP, and passkey second factors.' },
-  m2m: { label: 'Machine-to-machine OAuth', description: 'Allow client_credentials grants and API keys.' },
-  attackProtection: { label: 'Attack protection', description: 'Enforce brute-force lockouts and credential rate limits.' },
-}
-
-function FeaturesEditor({ initial }: { initial: Features }) {
-  const [values, setValues] = useState<Features>(initial)
-  const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
-  const [error, setError] = useState('')
-
-  async function save(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    setSaving(true)
-    setError('')
-    setSaved(false)
-    try {
-      await unwrap(api.PUT('/api/v1/admin/features', { body: { features: values } }))
-      setSaved(true)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save feature flags.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <form onSubmit={save} onChange={() => setSaved(false)}>
-      <fieldset className="stack min-w-0" disabled={saving}>
-        <Card className="stack p-5">
-          <h2 className="flex items-center gap-2 font-semibold">
-            <SlidersHorizontal size={18} /> Tenant feature flags
-          </h2>
-          <div className="grid gap-4 md:grid-cols-2">
-            {Object.entries(values).map(([key, enabled]) => {
-              const meta = featureLabels[key] ?? { label: key, description: '' }
-              return (
-                <label key={key} className="flex items-start gap-3">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(enabled)}
-                    onChange={(e) => setValues((prev) => ({ ...prev, [key]: e.target.checked }))}
-                    className="mt-1 size-4 accent-primary"
-                  />
-                  <span>
-                    {meta.label}
-                    {meta.description && <span className="muted block">{meta.description}</span>}
-                  </span>
-                </label>
-              )
-            })}
-          </div>
-        </Card>
-        {error && <Alert>{error}</Alert>}
-        <div className="actions">
-          {saved && (
-            <span role="status" className="muted">
-              Feature flags saved.
-            </span>
-          )}
-          <Button type="submit">{saving ? 'Saving…' : 'Save features'}</Button>
         </div>
       </fieldset>
     </form>
