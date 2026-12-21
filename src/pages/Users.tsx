@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { KeyRound, Monitor, Plus, ShieldCheck, Trash2, Upload } from 'lucide-react'
-import { api, unwrap, useLoad } from '../api/client'
+import { api, tenantBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
   Alert,
@@ -29,6 +29,7 @@ export function Users() {
   const [roleFilter, setRoleFilter] = useState('all')
   const [mfaFilter, setMfaFilter] = useState('all')
   const [selected, setSelected] = useState<Selection>()
+  const [initialHandled, setInitialHandled] = useState(false)
   const [importing, setImporting] = useState(false)
   const [creating, setCreating] = useState(false)
   const { data, error, loading, reload } = useLoad(() =>
@@ -39,6 +40,15 @@ export function Users() {
     ]),
   )
   const [users, roles, me] = data ?? [[], [], undefined]
+  useEffect(() => {
+    if (initialHandled || !data) return
+    setInitialHandled(true)
+    const params = new URLSearchParams(location.search)
+    const userId = params.get('user')
+    if (!userId) return
+    const match = users.find((user) => user.id === userId)
+    if (match) setSelected({ user: match, mode: params.get('view') === 'sessions' ? 'sessions' : 'profile' })
+  }, [data, initialHandled, users])
   const roleNames = new Map(roles.map((role) => [role.id, role.name]))
   const filter = query.trim().toLowerCase()
   const visible = users.filter((user) => {
@@ -469,6 +479,9 @@ function UserEditor({
           {profile ? (
             <>
               <div className="muted break-all">User ID: {user.id}</div>
+              <a className="link text-xs" href={`${tenantBase}/audit-logs?actor_id=${encodeURIComponent(user.id)}`}>
+                View authentication history
+              </a>
               <fieldset className="grid gap-2">
                 <legend className="mb-2 font-medium">Tenant roles</legend>
                 {roles.map((role) => (
@@ -585,6 +598,9 @@ function Sessions({ user, self, close }: { user: User; self: boolean; close: () 
           </button>
         </Alert>
       )}
+      <a className="link text-xs" href={`${tenantBase}/audit-logs?actor_id=${encodeURIComponent(user.id)}`}>
+        View authentication history
+      </a>
       {failure && <Alert>{failure}</Alert>}
       {data?.length === 0 && <Empty title="No active sessions" />}
       {data?.map((session) => (
