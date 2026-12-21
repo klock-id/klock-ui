@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
-import { api, unwrap, useLoad } from '../api/client'
+import { api, tenantBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
   Alert,
@@ -21,13 +21,17 @@ type Group = components['schemas']['ScimGroup']
 type Organization = components['schemas']['AdminOrganization']
 type Role = components['schemas']['AdminRole']
 
-export function Scim() {
+export function Scim({ issuer }: { issuer: string }) {
   const tokens = useLoad(() => unwrap(api.GET('/api/v1/admin/scim/tokens')))
   const groups = useLoad(() => unwrap(api.GET('/api/v1/admin/scim/groups')))
+  const stats = useLoad(() => unwrap(api.GET('/api/v1/admin/scim/stats')))
   const organizations = useLoad(() =>
-    unwrap(api.GET('/api/v1/admin/organizations')).catch(() => [] as Organization[]),
+    unwrap(api.GET('/api/v1/admin/organizations', { params: { query: { summary: true } } })),
   )
-  const roles = useLoad(() => unwrap(api.GET('/api/v1/admin/roles')).catch(() => [] as Role[]))
+  const roles = useLoad(() => unwrap(api.GET('/api/v1/admin/roles')))
+  const [copyStatus, setCopyStatus] = useState('')
+  const [provider, setProvider] = useState('Okta')
+  const provisioningURL = `${issuer.replace(/\/$/, '')}/scim/v2`
   const [creating, setCreating] = useState(false)
   const [secret, setSecret] = useState('')
   const [busy, setBusy] = useState(false)
@@ -84,11 +88,87 @@ export function Scim() {
           SCIM 2.0 lets identity providers provision users and groups automatically. Bearer tokens
           are shown once.
         </p>
-        <Button disabled={busy} onClick={() => setCreating(true)}>
-          <Plus size={16} /> Create SCIM token
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <a className="link self-center text-sm" href={`${tenantBase}/audit-logs?search=scim.`}>
+            Provisioning history
+          </a>
+          <a className="link self-center text-sm" href={`${tenantBase}/security-alerts?alert_type=scim_failure`}>
+            Unresolved failures
+          </a>
+          <Button disabled={busy} onClick={() => setCreating(true)}>
+            <Plus size={16} /> Create SCIM token
+          </Button>
+        </div>
       </div>
-      {error && <Alert>{error}</Alert>}
+      {!creating && error && <Alert>{error}</Alert>}
+      {stats.error && <Alert>Provisioning statistics unavailable. <button className="link" onClick={stats.reload}>Retry</button></Alert>}
+      {(organizations.error || roles.error) && (
+        <Alert>
+          Some scope options are unavailable. Existing scopes are retained.
+          <button className="link" onClick={() => { organizations.reload(); roles.reload() }}>Retry</button>
+        </Alert>
+      )}
+      {stats.data && !stats.data.lastSyncAt && (
+        <Card className="stack p-5 text-sm">
+          <div className="toolbar">
+            <h2>Connect your directory</h2>
+            <Select className="w-auto" aria-label="Identity provider" value={provider} onChange={(e) => setProvider(e.target.value)}>
+              <option>Okta</option>
+              <option>Microsoft Entra ID</option>
+              <option>Other SCIM 2.0 client</option>
+            </Select>
+          </div>
+          <ol className="list-decimal space-y-3 pl-5">
+            <li>
+              {provider === 'Okta' ? 'In Okta, open Provisioning → Integration and enable API integration.'
+                : provider === 'Microsoft Entra ID' ? 'In your enterprise application, open Provisioning and choose automatic provisioning.'
+                : 'Open the provisioning settings in your identity provider.'}
+              {' '}Enter this {provider === 'Microsoft Entra ID' ? 'tenant' : 'SCIM base'} URL:
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <code className="select-all wrap-anywhere">{provisioningURL}</code>
+                <Button size="sm" variant="outline" onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(provisioningURL)
+                    setCopyStatus('Copied.')
+                  } catch {
+                    setCopyStatus('Select the URL and copy it manually.')
+                  }
+                }}>Copy URL</Button>
+                <span role="status" className="muted">{copyStatus}</span>
+              </div>
+            </li>
+            <li>Create a token scoped to the customer organization and paste it as the bearer token.</li>
+            <li>Test the connection, then sync a user or group. Configure role mappings below after the first sync.</li>
+          </ol>
+          {stats.data.lastFailureAt && <p className="text-destructive">Last failure: {new Date(stats.data.lastFailureAt).toLocaleString()}</p>}
+          <Button className="self-start" variant="outline" disabled={stats.loading} onClick={() => { stats.reload(); groups.reload(); tokens.reload() }}>
+            Check sync status
+          </Button>
+        </Card>
+      )}
+      {stats.data?.lastSyncAt && (
+        <Card className="flex flex-wrap gap-6 p-4 text-sm">
+          <span>
+            <strong>{stats.data.provisionedUsers}</strong> provisioned users
+          </span>
+          <span>
+            <strong>{stats.data.deactivatedUsers}</strong> deactivated
+          </span>
+          <span>
+            <strong>{stats.data.groups}</strong> groups · <strong>{stats.data.members}</strong> members
+          </span>
+          <span>
+            <strong className={stats.data.failedOperations ? 'text-destructive' : ''}>{stats.data.failedOperations ?? 'Unavailable'}</strong> failed operations
+          </span>
+          <span>
+            Last sync:{' '}
+            {new Date(stats.data.lastSyncAt).toLocaleString()}
+          </span>
+          {stats.data.lastFailureAt && (
+            <span>Last failure: {new Date(stats.data.lastFailureAt).toLocaleString()}</span>
+          )}
+        </Card>
+      )}
       {tokens.error && (
         <Alert>
           {tokens.error}{' '}
@@ -134,8 +214,8 @@ export function Scim() {
                             <code>{token.prefix}…</code>
                           </td>
                           <td>
-                            {org?.name ?? 'Tenant-wide'}
-                            {role ? ` · ${role.name}` : ''}
+                            {org?.name ?? token.organizationId ?? 'Tenant-wide'}
+                            {token.roleId && ` · ${role?.name ?? token.roleId}`}
                           </td>
                           <td>
                             {token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : 'Never'}
@@ -217,6 +297,8 @@ export function Scim() {
       {creating && (
         <Dialog open title="Create SCIM token" onOpenChange={(open) => !open && setCreating(false)}>
           <form className="stack" onSubmit={(event) => void create(event)}>
+            {error && <Alert>{error}</Alert>}
+            {(organizations.error || roles.error) && <Alert>Reload the scope options before creating a token.</Alert>}
             <Field label="Token name">
               <Input name="name" required placeholder="Okta production" />
             </Field>
@@ -247,7 +329,7 @@ export function Scim() {
               <Button type="button" variant="outline" onClick={() => setCreating(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" disabled={busy || !organizations.data || !roles.data}>
                 {busy ? 'Creating…' : 'Create token'}
               </Button>
             </div>
@@ -307,6 +389,9 @@ function GroupRow({
           onChange={(event) => setOrganizationId(event.target.value)}
         >
           <option value="">Tenant-wide</option>
+          {organizationId && !organizations.some((org) => org.id === organizationId) && (
+            <option value={organizationId}>{organizationId}</option>
+          )}
           {organizations.map((org) => (
             <option key={org.id} value={org.id}>
               {org.name}
@@ -321,6 +406,7 @@ function GroupRow({
           onChange={(event) => setRoleId(event.target.value)}
         >
           <option value="">No role</option>
+          {roleId && !roles.some((role) => role.id === roleId) && <option value={roleId}>{roleId}</option>}
           {roles.map((role) => (
             <option key={role.id} value={role.id}>
               {role.name}

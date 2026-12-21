@@ -99,7 +99,7 @@ export function Overview({
   const { data, error, loading, reload } = useLoad(() =>
     Promise.all([
       unwrap(api.GET('/api/v1/admin/users')),
-      unwrap(api.GET('/api/v1/admin/organizations')),
+      unwrap(api.GET('/api/v1/admin/organizations', { params: { query: { summary: true } } })),
       unwrap(api.GET('/api/v1/admin/clients')),
       unwrap(api.GET('/api/v1/admin/api-keys')),
       unwrap(api.GET('/api/v1/admin/brokers')),
@@ -390,8 +390,10 @@ export function App() {
           </Card>
 
           <Card className="stack p-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-semibold">Recent audit events</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="mr-auto font-semibold">Recent audit events</h2>
+              <button type="button" className="link text-xs" onClick={() => navigate('analytics')}>Analytics</button>
+              <button type="button" className="link text-xs" onClick={() => navigate('security-alerts')}>Unresolved alerts</button>
               <button type="button" className="link text-xs" onClick={() => navigate('audit-logs')}>
                 View all
               </button>
@@ -401,17 +403,22 @@ export function App() {
             ) : (
               <ul className="divide-y divide-border">
                 {audit.items.slice(0, 6).map((event) => (
-                  <li key={event.id} className="flex items-start justify-between gap-3 py-2 first:pt-0 last:pb-0">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{event.action}</p>
-                      <p className="muted truncate">
-                        {event.actorEmail || event.actorId || event.actorType} ·{' '}
-                        {new Date(event.createdAt).toLocaleString()}
-                      </p>
-                    </div>
-                    <Badge variant={event.outcome === 'success' ? 'success' : 'destructive'}>
-                      {event.outcome}
-                    </Badge>
+                  <li key={event.id} className="py-2 first:pt-0 last:pb-0">
+                    <a
+                      className="flex items-start justify-between gap-3 rounded-md transition-colors hover:text-primary"
+                      href={`${tenantBase}/audit-logs?event=${encodeURIComponent(event.id)}`}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">{event.action}</p>
+                        <p className="muted truncate">
+                          {event.actorEmail || event.actorId || event.actorType} ·{' '}
+                          {new Date(event.createdAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <Badge variant={event.outcome === 'success' ? 'success' : 'destructive'}>
+                        {event.outcome}
+                      </Badge>
+                    </a>
                   </li>
                 ))}
               </ul>

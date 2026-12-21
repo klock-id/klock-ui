@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, type FormEvent } from 'react'
 import { History, Plus, RotateCw, Trash2 } from 'lucide-react'
-import { api, unwrap, useLoad } from '../api/client'
+import { api, tenantBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
   Alert,
@@ -23,7 +23,7 @@ type Delivery = components['schemas']['WebhookDelivery']
 type DeliveryStatus = NonNullable<components['schemas']['WebhookDelivery']['status']>
 type Action = { kind: 'create' } | { kind: 'edit' | 'rotate' | 'delete'; endpoint: Endpoint }
 const suggestions = [
-  'auth.login.succeeded',
+  'auth.signin.success',
   'user.banned',
   'session.revoked',
   'session.org.switched',
@@ -110,9 +110,14 @@ export function Webhooks() {
         <p className="muted">
           POST deliveries are signed with HMAC-SHA256 in <code>X-Klock-Signature</code>.
         </p>
-        <Button disabled={busy} onClick={() => show({ kind: 'create' })}>
-          <Plus size={16} /> Add endpoint
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <a className="link self-center text-sm" href={`${tenantBase}/audit-logs?search=webhook.`}>
+            Webhook activity
+          </a>
+          <Button disabled={busy} onClick={() => show({ kind: 'create' })}>
+            <Plus size={16} /> Add endpoint
+          </Button>
+        </div>
       </div>
       {endpoints.error && (
         <Alert>
@@ -158,6 +163,9 @@ export function Webhooks() {
                             >
                               {endpoint.url}
                             </button>
+                            <a className="link block text-xs" href={`${tenantBase}/audit-logs?search=${encodeURIComponent(endpoint.id)}`}>
+                              Endpoint activity
+                            </a>
                           </td>
                           <td>
                             <div className="flex max-w-72 flex-wrap gap-1">
@@ -455,7 +463,14 @@ function Deliveries({ endpoint, refreshTick }: { endpoint: Endpoint; refreshTick
                     </td>
                     <td>{delivery.httpStatus ?? '—'}</td>
                     <td>{delivery.attemptCount}</td>
-                    <td>{new Date(delivery.createdAt).toLocaleString()}</td>
+                    <td>
+                      {new Date(delivery.createdAt).toLocaleString()}
+                      {delivery.status === 'pending' && delivery.nextRetryAt && (
+                        <span className="muted block text-xs">
+                          Next retry: {new Date(delivery.nextRetryAt).toLocaleString()}
+                        </span>
+                      )}
+                    </td>
                     <td className="text-right">
                       <Button
                         size="sm"

@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } 
 import {
   AppWindow,
   ArrowRight,
+  BarChart3,
   Bell,
   Building2,
   Check,
@@ -19,6 +20,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
@@ -40,6 +42,8 @@ import { Clients } from './pages/Clients'
 import { MyApps } from './pages/MyApps'
 import { Brokers } from './pages/Brokers'
 import { AuditLogs } from './pages/AuditLogs'
+import { Analytics } from './pages/Analytics'
+import { SecurityAlerts } from './pages/SecurityAlerts'
 import { Webhooks } from './pages/Webhooks'
 import { Security } from './pages/Security'
 import { Account } from './pages/Account'
@@ -52,14 +56,14 @@ import './style.css'
 type Config = components['schemas']['SystemConfig']
 type Tenant = components['schemas']['TenantInfo']
 type Session = components['schemas']['CurrentSession']
-type PageView = (props: { navigate: (key: string) => void }) => ReactNode
+type PageView = (props: { navigate: (key: string) => void; issuer: string }) => ReactNode
 
 const groupDefs = {
   applications: { title: 'Applications', hint: 'OIDC clients, API keys and webhooks', icon: AppWindow },
   directory: { title: 'Directory', hint: 'App users, organizations, roles and SCIM', icon: UsersIcon },
   authentication: { title: 'Authentication', hint: 'Sign-in, SSO and MFA', icon: ShieldCheck },
   customization: { title: 'Customization', hint: 'Email and SMS delivery', icon: Bell },
-  monitoring: { title: 'Monitoring', hint: 'Audit logs', icon: History },
+  monitoring: { title: 'Monitoring', hint: 'Analytics, audit logs and security alerts', icon: History },
   settings: { title: 'Settings', hint: 'Tenant features and capabilities', icon: SlidersHorizontal },
 } as const
 type GroupKey = keyof typeof groupDefs
@@ -92,7 +96,7 @@ const pages: {
     key: 'clients',
     title: 'OIDC Clients',
     icon: AppWindow,
-    view: Clients as unknown as PageView,
+    view: Clients,
     group: 'applications',
     description: 'Register and manage OAuth 2.1 and OpenID Connect applications for this tenant.',
   },
@@ -132,7 +136,7 @@ const pages: {
     key: 'scim',
     title: 'SCIM Provisioning',
     icon: Fingerprint,
-    view: Scim as unknown as PageView,
+    view: Scim,
     group: 'directory',
     description: 'Issue SCIM 2.0 tokens for directory sync and map identity provider groups to roles.',
   },
@@ -169,12 +173,28 @@ const pages: {
     description: 'Connect an SMTP server or SMS provider, customize email templates and send test messages.',
   },
   {
+    key: 'analytics',
+    title: 'Analytics',
+    icon: BarChart3,
+    view: Analytics as unknown as PageView,
+    group: 'monitoring',
+    description: 'Track successful and failed sign-ins, MFA adoption, SSO success and security signals over time.',
+  },
+  {
     key: 'audit-logs',
     title: 'Audit Logs',
     icon: History,
     view: AuditLogs as unknown as PageView,
     group: 'monitoring',
     description: 'Investigate sign-ins and administrative changes, and export records for security reviews.',
+  },
+  {
+    key: 'security-alerts',
+    title: 'Security Alerts',
+    icon: ShieldAlert,
+    view: SecurityAlerts as unknown as PageView,
+    group: 'monitoring',
+    description: 'Triage refresh-token replay, repeated sign-in failures, MFA removal and privilege changes.',
   },
   {
     key: 'features',
@@ -1288,7 +1308,10 @@ function Console({
           ) : page.key === 'my-apps' ? (
             <MyApps userId={me.id} admin onOpenClients={() => navigate('clients')} />
           ) : (
-            <Page navigate={navigate} />
+            <Page
+              navigate={navigate}
+              issuer={choices.find((choice) => choice.slug === tenantSlug)?.issuerUrl || location.origin + tenantBase}
+            />
           )}
         </main>
       </div>

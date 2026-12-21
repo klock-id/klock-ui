@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { ArrowLeft, MailPlus, Plus, UserPlus } from 'lucide-react'
-import { api, unwrap, useLoad } from '../api/client'
+import { api, tenantBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
   Alert,
@@ -20,7 +20,7 @@ type Organization = components['schemas']['AdminOrganization']
 
 export function Organizations() {
   const { data, loading, error, reload } = useLoad(() => unwrap(api.GET('/api/v1/admin/organizations')))
-  const [orgId, setOrgId] = useState('')
+  const [orgId, setOrgId] = useState(() => new URLSearchParams(location.search).get('org') || '')
   const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
   const [secret, setSecret] = useState('')
@@ -242,9 +242,18 @@ function Workspace({
         <Button variant="ghost" size="sm" onClick={back} disabled={saving}>
           <ArrowLeft size={15} /> All organizations
         </Button>
-        <div className="flex items-center gap-2">
-          <h2 className="font-semibold">{org.name}</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-semibold wrap-anywhere">{org.name}</h2>
           <Badge variant="secondary">{org.slug}</Badge>
+          <a
+            className="link text-xs"
+            href={`${tenantBase}/audit-logs?organization_id=${encodeURIComponent(org.id)}`}
+          >
+            Customer activity
+          </a>
+          <a className="link text-xs" href={`${tenantBase}/analytics?organization_id=${encodeURIComponent(org.id)}`}>
+            Analytics
+          </a>
         </div>
       </div>
       {directory.loading && <Loading />}
