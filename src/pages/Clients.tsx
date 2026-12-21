@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react'
-import { Check, Copy, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { useRef, useState, type FormEvent } from 'react'
+import { AppWindow, Check, Copy, ImagePlus, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { api, tenantBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
@@ -21,10 +21,12 @@ import {
 type Client = components['schemas']['AdminClient']
 type Action =
   | { kind: 'client'; client?: Client }
+  | { kind: 'app'; client: Client }
   | { kind: 'rotate' | 'delete'; client: Client }
 
 const titles = {
   client: 'Register OAuth client',
+  app: 'Branding & My Apps',
   rotate: 'Rotate client secret',
   delete: 'Delete OAuth client',
 }
@@ -147,6 +149,423 @@ function validateUriText(value: string, required: boolean, enforceRequired: bool
     if (problem) errors.push(`Line ${index + 1}: ${problem}`)
   })
   return errors.join(' ')
+}
+
+function validLaunchURL(raw: string) {
+  const value = raw.trim()
+  if (!value || value.length > 2048 || /[\s\\*#]/.test(value)) return false
+  try {
+    const url = new URL(value)
+    if (!url.hostname || url.username || url.password || url.hash) return false
+    if (url.protocol === 'https:') return true
+    if (url.protocol !== 'http:') return false
+    return (
+      url.hostname === 'localhost' ||
+      url.hostname === '::1' ||
+      url.hostname === '[::1]' ||
+      /^127(?:\.\d+){3}$/.test(url.hostname)
+    )
+  } catch {
+    return false
+  }
+}
+
+const APP_LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']
+const APP_ICON_PRESETS = [
+  { id: 'portal', label: 'Portal', bg: '#ede9fe', fg: '#5039f6', path: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z' },
+  { id: 'dashboard', label: 'Dashboard', bg: '#e0f2fe', fg: '#0369a1', path: 'M3 13h4v8H3zM10 9h4v12h-4zM17 4h4v17h-4z' },
+  { id: 'docs', label: 'Docs', bg: '#dcfce7', fg: '#15803d', path: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6M8 13h8M8 17h6' },
+  { id: 'analytics', label: 'Analytics', bg: '#fef3c7', fg: '#b45309', path: 'M3 3v18h18M7 15l4-4 4 3 5-6' },
+  { id: 'billing', label: 'Billing', bg: '#fce7f3', fg: '#be185d', path: 'M2 7h20v12H2zM2 11h20M6 15h4' },
+  { id: 'code', label: 'Developer', bg: '#e2e8f0', fg: '#1e293b', path: 'm8 8-5 4 5 4M16 8l5 4-5 4M13 5l-2 14' },
+  { id: 'chat', label: 'Messaging', bg: '#e0e7ff', fg: '#4338ca', path: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1.4-4.7A8 8 0 1 1 21 12Z' },
+  { id: 'support', label: 'Support', bg: '#ffedd5', fg: '#c2410c', path: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4.9 4.9l4.3 4.3M14.8 14.8l4.3 4.3M19.1 4.9l-4.3 4.3M9.2 14.8l-4.3 4.3' },
+  { id: 'cloud', label: 'Cloud', bg: '#ccfbf1', fg: '#0f766e', path: 'M7 18h10a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.1 8.6 4.5 4.5 0 0 0 7 18Z' },
+  { id: 'security', label: 'Security', bg: '#fee2e2', fg: '#b91c1c', path: 'M12 2 4 5v6c0 5.2 3.4 9.7 8 11 4.6-1.3 8-5.8 8-11V5l-8-3Z' },
+]
+
+function renderPresetLogoPNG(preset: (typeof APP_ICON_PRESETS)[number]) {
+  const size = 128
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Could not create a logo preview.')
+  ctx.fillStyle = preset.bg
+  ctx.fillRect(0, 0, size, size)
+  ctx.save()
+  const scale = 2.6
+  const offset = (size - 24 * scale) / 2
+  ctx.translate(offset, offset)
+  ctx.scale(scale, scale)
+  ctx.strokeStyle = preset.fg
+  ctx.lineWidth = 2
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.stroke(new Path2D(preset.path))
+  ctx.restore()
+  return canvas.toDataURL('image/png')
+}
+
+function trimTransparentCanvas(canvas: HTMLCanvasElement) {
+  const w = canvas.width
+  const h = canvas.height
+  if (!w || !h) return canvas
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return canvas
+  const data = ctx.getImageData(0, 0, w, h).data
+  let minX = w
+  let minY = h
+  let maxX = 0
+  let maxY = 0
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (data[(y * w + x) * 4 + 3] > 8) {
+        if (x < minX) minX = x
+        if (x + 1 > maxX) maxX = x + 1
+        if (y < minY) minY = y
+        if (y + 1 > maxY) maxY = y + 1
+      }
+    }
+  }
+  if (maxX <= minX || maxY <= minY) return canvas
+  if (minX === 0 && minY === 0 && maxX === w && maxY === h) return canvas
+  const cw = maxX - minX
+  const ch = maxY - minY
+  const pad = cw < 8 && ch < 8 ? 0 : 2
+  const out = document.createElement('canvas')
+  out.width = cw + pad * 2
+  out.height = ch + pad * 2
+  out.getContext('2d')?.drawImage(canvas, minX, minY, cw, ch, pad, pad, cw, ch)
+  return out
+}
+
+function scaleCanvasToEdge(canvas: HTMLCanvasElement, edge: number) {
+  const maxSide = Math.max(canvas.width, canvas.height)
+  if (!maxSide || maxSide <= edge) return canvas
+  const scale = edge / maxSide
+  const out = document.createElement('canvas')
+  out.width = Math.max(1, Math.round(canvas.width * scale))
+  out.height = Math.max(1, Math.round(canvas.height * scale))
+  out.getContext('2d')?.drawImage(canvas, 0, 0, out.width, out.height)
+  return out
+}
+
+function drawToLogoCanvas(source: CanvasImageSource, width: number, height: number, maxEdge: number) {
+  const maxSide = Math.max(width, height)
+  if (!maxSide) throw new Error('Could not read image dimensions.')
+  const scale = maxSide < 64 ? maxEdge / maxSide : Math.min(1, maxEdge / maxSide)
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(width * scale))
+  canvas.height = Math.max(1, Math.round(height * scale))
+  canvas.getContext('2d')?.drawImage(source, 0, 0, canvas.width, canvas.height)
+  return canvas
+}
+
+function readFileDataURL(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('Could not read logo file.'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function loadImage(src: string) {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('Could not decode logo image.'))
+    img.src = src
+  })
+}
+
+async function logoForFile(file: File) {
+  if (!APP_LOGO_TYPES.includes(file.type) || file.size > 2 * 1024 * 1024) {
+    throw new Error('Choose a PNG, JPEG, WebP or SVG up to 2 MB.')
+  }
+  const edge = 256
+  const workEdge = 512
+  let canvas: HTMLCanvasElement
+  if (file.type === 'image/svg+xml') {
+    const img = await loadImage(await readFileDataURL(file))
+    const width = img.naturalWidth || edge
+    const height = img.naturalHeight || edge
+    canvas = drawToLogoCanvas(img, width, height, workEdge)
+  } else {
+    const bitmap = await createImageBitmap(file)
+    try {
+      canvas = drawToLogoCanvas(bitmap, bitmap.width, bitmap.height, workEdge)
+    } finally {
+      bitmap.close()
+    }
+  }
+  return scaleCanvasToEdge(trimTransparentCanvas(canvas), edge).toDataURL('image/png')
+}
+
+function ClientAppFields({ client }: { client: Client }) {
+  const interactive = client.grantTypes.includes('authorization_code')
+  const rolesLoad = useLoad(() => unwrap(api.GET('/api/v1/admin/roles')))
+  const usersLoad = useLoad(() => unwrap(api.GET('/api/v1/admin/users')))
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [description, setDescription] = useState(client.description ?? '')
+  const [launchUrl, setLaunchUrl] = useState(client.launchUrl ?? '')
+  const [logo, setLogo] = useState(client.logo ?? '')
+  const [published, setPublished] = useState(Boolean(client.published))
+  const [selectedRoles, setSelectedRoles] = useState<Set<string>>(() => new Set(client.roles ?? []))
+  const [selectedUsers, setSelectedUsers] = useState<Set<string>>(() => new Set(client.userIds ?? []))
+  const [status, setStatus] = useState('')
+  const [statusError, setStatusError] = useState(false)
+  const [fetching, setFetching] = useState(false)
+  const [uploading, setUploading] = useState(false)
+
+  function setLogoMessage(message: string, error = false) {
+    setStatus(message)
+    setStatusError(error)
+  }
+
+  function toggleSet(setter: typeof setSelectedRoles, value: string) {
+    setter((current) => {
+      const next = new Set(current)
+      if (next.has(value)) next.delete(value)
+      else next.add(value)
+      return next
+    })
+  }
+
+  async function chooseFile(file: File | undefined) {
+    if (!file) return
+    setUploading(true)
+    setLogoMessage('')
+    try {
+      setLogo(await logoForFile(file))
+      setLogoMessage('Logo loaded. Save publishing to apply.')
+    } catch (error) {
+      setLogoMessage(error instanceof Error ? error.message : 'Could not read logo file.', true)
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function fetchIcon() {
+    const target = launchUrl.trim()
+    if (!target) {
+      setLogoMessage('Enter an HTTPS sign-in initiation URL below first.', true)
+      return
+    }
+    setFetching(true)
+    setLogoMessage('')
+    try {
+      const result = await unwrap(
+        api.POST('/api/v1/admin/apps/fetch-icon', { body: { url: target } }),
+      )
+      if (result.logo) {
+        setLogo(result.logo)
+        setLogoMessage(`Icon loaded from ${result.sourceUrl || target}. Save publishing to apply.`)
+      }
+    } catch (error) {
+      setLogoMessage(error instanceof Error ? error.message : 'Could not fetch an icon.', true)
+    } finally {
+      setFetching(false)
+    }
+  }
+
+  return (
+    <div className="stack">
+      <fieldset className="grid gap-3">
+        <legend className="text-sm font-medium">Application tile</legend>
+        <div className="flex items-center gap-3 rounded-lg border bg-muted/30 p-3">
+          <div className="flex h-14 max-w-40 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-card px-1">
+            {logo ? (
+              <img src={logo} alt="" className="max-h-14 max-w-full object-contain" />
+            ) : (
+              <AppWindow size={24} className="text-muted-foreground" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <p className="truncate font-medium">{client.name}</p>
+            <p className="muted truncate">{client.clientId}</p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/svg+xml"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              void chooseFile(file)
+            }}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={uploading}
+            onClick={() => fileRef.current?.click()}
+          >
+            <Upload size={14} /> {uploading ? 'Reading…' : 'Upload logo'}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={fetching || !interactive}
+            onClick={() => void fetchIcon()}
+          >
+            <ImagePlus size={14} /> {fetching ? 'Fetching…' : 'Fetch from URL'}
+          </Button>
+          {logo && (
+            <Button type="button" variant="ghost" size="sm" onClick={() => setLogo('')}>
+              Remove
+            </Button>
+          )}
+          <span className="muted">PNG, JPEG, WebP or SVG up to 2 MB, scaled to 256 px.</span>
+        </div>
+        <div>
+          <p className="muted mb-2">Or choose a preset icon:</p>
+          <div className="flex flex-wrap gap-2">
+            {APP_ICON_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                title={preset.label}
+                aria-label={`Use ${preset.label} preset icon`}
+                onClick={() => {
+                  setLogoMessage('')
+                  try {
+                    setLogo(renderPresetLogoPNG(preset))
+                  } catch (error) {
+                    setLogoMessage(error instanceof Error ? error.message : 'Could not apply preset icon.', true)
+                  }
+                }}
+                className="flex size-9 items-center justify-center rounded-lg border"
+                style={{ background: preset.bg, color: preset.fg }}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={preset.path} />
+                </svg>
+              </button>
+            ))}
+          </div>
+        </div>
+        <input type="hidden" name="logo" value={logo} />
+        {status && (
+          <p role="status" className={statusError ? 'text-xs text-destructive' : 'muted'}>
+            {status}
+          </p>
+        )}
+        <Field label="Description" hint="Shown on the My Apps tile. Up to 240 characters.">
+          <Textarea
+            name="description"
+            rows={2}
+            maxLength={240}
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            placeholder="Customer portal for support and billing."
+          />
+        </Field>
+      </fieldset>
+
+      <fieldset className="grid gap-3">
+        <legend className="text-sm font-medium">Publishing</legend>
+        {!interactive && (
+          <Alert>Only authorization code applications can appear in My Apps.</Alert>
+        )}
+        <Field
+          label="Sign-in initiation URL"
+          hint="HTTPS URL, or loopback HTTP for local development. Opened when a user clicks the tile."
+        >
+          <Input
+            name="launchUrl"
+            type="url"
+            value={launchUrl}
+            disabled={!interactive}
+            onChange={(event) => setLaunchUrl(event.target.value)}
+            placeholder="https://app.example.com/login"
+          />
+        </Field>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            name="published"
+            checked={published}
+            disabled={!interactive}
+            onChange={(event) => setPublished(event.target.checked)}
+          />
+          Publish to My Apps
+        </label>
+        {published && !launchUrl.trim() && (
+          <p role="alert" className="text-xs text-destructive">
+            Enter a sign-in initiation URL before publishing.
+          </p>
+        )}
+      </fieldset>
+
+      <fieldset className="grid gap-2">
+        <legend className="text-sm font-medium">Visibility</legend>
+        <p className="muted">
+          Leave both lists empty to show this app to every authenticated user in the tenant.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid content-start gap-2 rounded-lg border p-3">
+            <span className="text-xs font-medium">Roles</span>
+            {rolesLoad.error ? (
+              <Alert>{rolesLoad.error}</Alert>
+            ) : rolesLoad.loading ? (
+              <Loading />
+            ) : rolesLoad.data?.length ? (
+              <div className="grid max-h-36 gap-1 overflow-auto text-sm">
+                {rolesLoad.data.map((role) => (
+                  <label key={role.id} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={selectedRoles.has(role.name)}
+                      onChange={() => toggleSet(setSelectedRoles, role.name)}
+                    />
+                    {role.name}
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <span className="muted">No roles defined yet.</span>
+            )}
+          </div>
+          <div className="grid content-start gap-2 rounded-lg border p-3">
+            <span className="text-xs font-medium">Users</span>
+            {usersLoad.error ? (
+              <Alert>{usersLoad.error}</Alert>
+            ) : usersLoad.loading ? (
+              <Loading />
+            ) : usersLoad.data?.length ? (
+              <div className="grid max-h-36 gap-1 overflow-auto text-sm">
+                {usersLoad.data.map((user) => (
+                  <label key={user.id} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={selectedUsers.has(user.id)}
+                      onChange={() => toggleSet(setSelectedUsers, user.id)}
+                    />
+                    <span className="truncate">{user.email}</span>
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <span className="muted">No users yet.</span>
+            )}
+          </div>
+        </div>
+        {[...selectedRoles].map((role) => (
+          <input key={`role-${role}`} type="hidden" name="appRole" value={role} />
+        ))}
+        {[...selectedUsers].map((id) => (
+          <input key={`user-${id}`} type="hidden" name="appUser" value={id} />
+        ))}
+      </fieldset>
+    </div>
+  )
 }
 
 function ClientFields({
@@ -846,6 +1265,30 @@ export function Clients() {
     const postLogoutRedirectUris = readUriLines(text('postLogoutRedirectUris'))
     const codeEnabled = grants.includes('authorization_code')
     let body: components['schemas']['ClientInput'] | undefined
+    let appBody: components['schemas']['ClientAppInput'] | undefined
+    if (action.kind === 'app') {
+      const interactive = action.client.grantTypes.includes('authorization_code')
+      const launchUrl = interactive ? text('launchUrl') : ''
+      const published = interactive && form.get('published') === 'on'
+      if (published && !launchUrl) {
+        setError('Enter a sign-in initiation URL before publishing.')
+        return
+      }
+      if (launchUrl && !validLaunchURL(launchUrl)) {
+        setError(
+          'Specify an HTTPS launch URL or a loopback HTTP URL without credentials, fragments, wildcards or whitespace.',
+        )
+        return
+      }
+      appBody = {
+        description: text('description'),
+        logo: text('logo'),
+        launchUrl,
+        published,
+        roles: interactive ? form.getAll('appRole').map(String) : [],
+        userIds: interactive ? form.getAll('appUser').map(String) : [],
+      }
+    }
     if (action.kind === 'client') {
       if (!action.client && review) {
         body = review
@@ -928,6 +1371,17 @@ export function Clients() {
           clients.reload()
           break
         }
+        case 'app': {
+          if (!appBody) break
+          await unwrap(
+            api.PUT('/api/v1/admin/clients/{id}/app', {
+              params: { path: { id: action.client.id } },
+              body: appBody,
+            }),
+          )
+          clients.reload()
+          break
+        }
         case 'rotate': {
           const rotated = await unwrap(
             api.POST('/api/v1/admin/clients/{id}/rotate', {
@@ -992,8 +1446,14 @@ export function Clients() {
                   {clients.data.map((client) => (
                     <tr key={client.id}>
                       <td>
-                        <div className="font-medium">{client.name}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                          <span>{client.name}</span>
+                          {client.published && <Badge variant="success">My Apps</Badge>}
+                        </div>
                         <code className="muted">{client.clientId}</code>
+                        {client.description && (
+                          <div className="muted mt-1 max-w-xs truncate text-xs">{client.description}</div>
+                        )}
                       </td>
                       <td>
                         <div className="flex flex-wrap gap-1">
@@ -1057,6 +1517,15 @@ export function Clients() {
                           >
                             <Pencil />
                           </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            title="Branding & My Apps"
+                            aria-label={`Branding and My Apps for ${client.name}`}
+                            onClick={() => open({ kind: 'app', client })}
+                          >
+                            <AppWindow />
+                          </Button>
                           {client.confidential && (
                             <Button
                               size="icon"
@@ -1108,6 +1577,7 @@ export function Clients() {
                 {review && <ClientReview body={review} />}
               </>
             )}
+            {action.kind === 'app' && <ClientAppFields client={action.client} />}
             {action.kind === 'delete' && (
               <p>
                 Delete <strong>{action.client.name}</strong>? This application will no longer be able to
@@ -1148,7 +1618,9 @@ export function Clients() {
                       : review
                         ? 'Create client'
                         : 'Review & create'
-                    : titles[action.kind]}
+                    : action.kind === 'app'
+                      ? 'Save branding & visibility'
+                      : titles[action.kind]}
               </Button>
             </div>
           </form>

@@ -37,6 +37,7 @@ import { Users } from './pages/Users'
 import { Organizations } from './pages/Organizations'
 import { Roles } from './pages/Roles'
 import { Clients } from './pages/Clients'
+import { MyApps } from './pages/MyApps'
 import { Brokers } from './pages/Brokers'
 import { AuditLogs } from './pages/AuditLogs'
 import { Webhooks } from './pages/Webhooks'
@@ -78,6 +79,14 @@ const pages: {
     view: Overview as unknown as PageView,
     group: 'top',
     description: 'Monitor tenant activity, review recent changes and connect applications.',
+  },
+  {
+    key: 'my-apps',
+    title: 'My Apps',
+    icon: AppWindow,
+    view: MyApps as unknown as PageView,
+    group: 'applications',
+    description: 'Launch published single sign-on applications assigned to your role or account.',
   },
   {
     key: 'clients',
@@ -383,9 +392,11 @@ function WorkspaceMenu({ choices }: { choices: Tenant[] }) {
 function UserMenu({
   me,
   onAccount,
+  onMyApps,
 }: {
   me: Session
   onAccount: () => void
+  onMyApps?: () => void
 }) {
   function close(event: MouseEvent) {
     event.currentTarget.closest('details')?.removeAttribute('open')
@@ -409,6 +420,18 @@ function UserMenu({
           </div>
         </div>
         <div className="my-1 border-t" />
+        {onMyApps && (
+          <button
+            type="button"
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-muted"
+            onClick={(event) => {
+              close(event)
+              onMyApps()
+            }}
+          >
+            <AppWindow size={15} /> My Apps
+          </button>
+        )}
         <button
           type="button"
           className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-muted"
@@ -883,13 +906,35 @@ function RolePill({ admin }: { admin: boolean }) {
 }
 
 function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: () => void }) {
+  const [section, setSection] = useState<'account' | 'my-apps'>(() =>
+    location.pathname.endsWith('/my-apps') ? 'my-apps' : 'account',
+  )
   useEffect(() => {
-    document.title = 'My account & security · Klock.id'
+    document.title = `${section === 'my-apps' ? 'My Apps' : 'My account & security'} · Klock.id`
+  }, [section])
+  useEffect(() => {
+    const onPop = () =>
+      setSection(location.pathname.endsWith('/my-apps') ? 'my-apps' : 'account')
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
   }, [])
+  function navigate(next: 'account' | 'my-apps') {
+    if (next !== section) history.pushState(null, '', `${tenantBase}/${next}`)
+    setSection(next)
+  }
   return (
     <div className="min-h-dvh bg-background">
       <header className="sticky top-0 z-40 flex h-16 items-center gap-3 border-b bg-card/95 px-4 backdrop-blur md:px-6">
-        <a href={`${tenantBase}/account`} className="flex items-center" aria-label="Klock.id">
+        <a
+          href={`${tenantBase}/${section}`}
+          className="flex items-center"
+          aria-label="Klock.id"
+          onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            event.preventDefault()
+            navigate(section)
+          }}
+        >
           <Brand />
         </a>
         <span className="hidden text-sm text-muted-foreground sm:inline">/</span>
@@ -897,21 +942,41 @@ function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: 
           {tenantSlug || 'Account'}
         </span>
         <div className="ml-auto flex items-center gap-2">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="My Apps"
+            title="My Apps"
+            onClick={() => navigate('my-apps')}
+          >
+            <AppWindow size={17} />
+          </Button>
           <RolePill admin={false} />
           <ModeButton />
-          <UserMenu me={me} onAccount={() => window.scrollTo({ top: 0, behavior: 'smooth' })} />
+          <UserMenu
+            me={me}
+            onMyApps={() => navigate('my-apps')}
+            onAccount={() => navigate('account')}
+          />
         </div>
       </header>
       <main className="mx-auto w-full max-w-5xl px-4 py-7 md:px-8 md:py-9">
         <div className="mb-7">
-          <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Personal</p>
-          <h1 className="mt-1">My account &amp; security</h1>
+          <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            Personal
+          </p>
+          <h1 className="mt-1">{section === 'my-apps' ? 'My Apps' : 'My account & security'}</h1>
           <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-            Manage your profile, authentication factors, passkeys, linked identities, and active
-            sessions.
+            {section === 'my-apps'
+              ? 'Launch published single sign-on applications assigned to your account.'
+              : 'Manage your profile, authentication factors, passkeys, linked identities, and active sessions.'}
           </p>
         </div>
-        <Account me={me} onSessionChange={onSessionChange} />
+        {section === 'my-apps' ? (
+          <MyApps userId={me.id} />
+        ) : (
+          <Account me={me} onSessionChange={onSessionChange} />
+        )}
       </main>
     </div>
   )
@@ -1014,9 +1079,22 @@ function Console({
           <WorkspaceMenu choices={choices} />
         </div>
         <div className="ml-auto flex items-center gap-2">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="My Apps"
+            title="My Apps"
+            onClick={() => navigate('my-apps')}
+          >
+            <AppWindow size={17} />
+          </Button>
           <RolePill admin />
           <ModeButton />
-          <UserMenu me={me} onAccount={() => navigate('account')} />
+          <UserMenu
+            me={me}
+            onMyApps={() => navigate('my-apps')}
+            onAccount={() => navigate('account')}
+          />
         </div>
       </header>
       {open && (
@@ -1207,6 +1285,8 @@ function Console({
             <Account me={me} onSessionChange={onSessionChange} />
           ) : page.key === 'overview' ? (
             <Overview config={config} me={me} choices={choices} navigate={navigate} />
+          ) : page.key === 'my-apps' ? (
+            <MyApps userId={me.id} admin onOpenClients={() => navigate('clients')} />
           ) : (
             <Page navigate={navigate} />
           )}
