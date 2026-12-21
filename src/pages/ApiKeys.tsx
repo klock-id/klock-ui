@@ -13,15 +13,23 @@ import {
   Input,
   Loading,
   Secret,
+  Select,
 } from '../components/ui'
 
 type APIKey = components['schemas']['AdminAPIKey']
+type KeyState = 'active' | 'revoked' | 'expired'
 type Action = { kind: 'create' } | { kind: 'revoke'; key: APIKey }
 
+function keyState(item: APIKey): KeyState {
+  if (item.revokedAt) return 'revoked'
+  if (item.expiresAt && Date.parse(item.expiresAt) <= Date.now()) return 'expired'
+  return 'active'
+}
+
 function KeyStatus({ item }: { item: APIKey }) {
-  if (item.revokedAt) return <Badge variant="secondary">Revoked</Badge>
-  if (item.expiresAt && Date.parse(item.expiresAt) <= Date.now())
-    return <Badge variant="destructive">Expired</Badge>
+  const state = keyState(item)
+  if (state === 'revoked') return <Badge variant="secondary">Revoked</Badge>
+  if (state === 'expired') return <Badge variant="destructive">Expired</Badge>
   return <Badge variant="success">Active</Badge>
 }
 
@@ -43,10 +51,21 @@ function KeyFields() {
 
 export function ApiKeys() {
   const keys = useLoad(() => unwrap(api.GET('/api/v1/admin/api-keys')))
+  const [query, setQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | KeyState>('all')
   const [action, setAction] = useState<Action>()
   const [secret, setSecret] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  const filter = query.trim().toLowerCase()
+  const visible = (keys.data ?? []).filter((key) => {
+    if (statusFilter !== 'all' && keyState(key) !== statusFilter) return false
+    if (!filter) return true
+    return [key.name, key.prefix, ...key.scopes].some((value) =>
+      String(value ?? '').toLowerCase().includes(filter),
+    )
+  })
 
   function open(next?: Action) {
     if (busy) return
@@ -95,14 +114,40 @@ export function ApiKeys() {
   return (
     <div className="stack">
       <div className="toolbar">
-        <p className="muted max-w-2xl">
-          Machine keys authenticate backend services against the tenant admin API. Store secrets
-          securely and revoke keys that are no longer needed.
-        </p>
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <Input
+            type="search"
+            aria-label="Search API keys"
+            placeholder="Search name, prefix or scope"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="w-full max-w-xs"
+          />
+          <Select
+            aria-label="API key status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | KeyState)}
+            className="w-auto min-w-32"
+          >
+            <option value="all">All statuses</option>
+            <option value="active">Active</option>
+            <option value="revoked">Revoked</option>
+            <option value="expired">Expired</option>
+          </Select>
+          {keys.data && (
+            <span className="muted">
+              {visible.length} of {keys.data.length} keys
+            </span>
+          )}
+        </div>
         <Button onClick={() => open({ kind: 'create' })}>
           <KeyRound size={15} /> Create API key
         </Button>
       </div>
+      <p className="muted">
+        Machine keys authenticate backend services against the tenant admin API. Store secrets
+        securely and revoke keys that are no longer needed.
+      </p>
       {keys.error && (
         <Alert>
           {keys.error}{' '}
@@ -121,6 +166,24 @@ export function ApiKeys() {
                 title="No API keys"
                 description="Create a scoped key for a service or integration."
               />
+            ) : visible.length === 0 ? (
+              <div className="grid justify-items-center pb-10">
+                <Empty
+                  title="No matching API keys"
+                  description="Try a different search or status filter."
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setQuery('')
+                    setStatusFilter('all')
+                  }}
+                >
+                  Clear filters
+                </Button>
+              </div>
             ) : (
               <div className="table-scroll">
                 <table>
@@ -128,17 +191,23 @@ export function ApiKeys() {
                     <tr>
                       <th>Name</th>
                       <th>Scopes</th>
+                      <th>Last used</th>
                       <th>Expires</th>
                       <th>Status</th>
                       <th className="text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {keys.data.map((key) => (
+                    {visible.map((key) => (
                       <tr key={key.id}>
                         <td>
                           <div className="font-medium">{key.name}</div>
                           <code className="muted">{key.prefix}…</code>
+                          {key.createdAt && (
+                            <div className="muted">
+                              Created {new Date(key.createdAt).toLocaleString()}
+                            </div>
+                          )}
                         </td>
                         <td>
                           <div className="flex flex-wrap gap-1">
@@ -149,12 +218,15 @@ export function ApiKeys() {
                             ))}
                           </div>
                         </td>
+                        <td>
+                          {key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleString() : 'Never'}
+                        </td>
                         <td>{key.expiresAt ? new Date(key.expiresAt).toLocaleString() : 'Never'}</td>
                         <td>
                           <KeyStatus item={key} />
                         </td>
                         <td className="text-right">
-                          {!key.revokedAt && (
+                          {keyState(key) === 'active' && (
                             <Button
                               size="sm"
                               variant="outline"

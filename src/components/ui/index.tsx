@@ -125,12 +125,21 @@ export function Dialog({
     </Popup.Root>
   )
 }
-export function Empty({ title, description }: { title: string; description?: string }) {
+export function Empty({
+  title,
+  description,
+  action,
+}: {
+  title: string
+  description?: string
+  action?: ReactNode
+}) {
   return (
     <div className="grid justify-items-center gap-1 px-5 py-14 text-center">
       <Inbox className="mb-2 text-muted-foreground" />
       <p className="font-medium">{title}</p>
       {description && <p className="muted">{description}</p>}
+      {action && <div className="mt-3">{action}</div>}
     </div>
   )
 }
