@@ -13,12 +13,14 @@ import {
   Input,
   Loading,
   Secret,
+  Select,
   Textarea,
 } from '../components/ui'
 
 type Endpoint = components['schemas']['AdminWebhook']
 type InputBody = components['schemas']['WebhookInput']
 type Delivery = components['schemas']['WebhookDelivery']
+type DeliveryStatus = NonNullable<components['schemas']['WebhookDelivery']['status']>
 type Action = { kind: 'create' } | { kind: 'edit' | 'rotate' | 'delete'; endpoint: Endpoint }
 const suggestions = [
   'auth.login.succeeded',
@@ -41,6 +43,24 @@ export function Webhooks() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState('')
+  const [refreshTicks, setRefreshTicks] = useState<Record<string, number>>({})
+
+  async function sendTest(endpoint: Endpoint) {
+    setBusy(true)
+    setError('')
+    try {
+      await unwrap(api.POST('/api/v1/admin/webhooks/{id}/test', { params: { path: { id: endpoint.id } } }))
+      setExpanded(endpoint.id)
+      setRefreshTicks((current) => ({
+        ...current,
+        [endpoint.id]: (current[endpoint.id] ?? 0) + 1,
+      }))
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   function show(next?: Action) {
     setError('')
@@ -155,6 +175,16 @@ export function Webhooks() {
                           </td>
                           <td>
                             <div className="flex items-center justify-end gap-1">
+                              {active && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busy}
+                                  onClick={() => void sendTest(endpoint)}
+                                >
+                                  Send test
+                                </Button>
+                              )}
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -217,8 +247,11 @@ export function Webhooks() {
                         </tr>
                         {expanded === endpoint.id && (
                           <tr>
-                            <td colSpan={5}>
-                              <Deliveries endpoint={endpoint} />
+                            <td colSpan={4}>
+                              <Deliveries
+                                endpoint={endpoint}
+                                refreshTick={refreshTicks[endpoint.id] ?? 0}
+                              />
                             </td>
                           </tr>
                         )}
@@ -281,28 +314,49 @@ export function Webhooks() {
   )
 }
 
-function Deliveries({ endpoint }: { endpoint: Endpoint }) {
+function Deliveries({ endpoint, refreshTick }: { endpoint: Endpoint; refreshTick: number }) {
   const [items, setItems] = useState<Delivery[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [cursor, setCursor] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'' | DeliveryStatus>('')
+  const [eventInput, setEventInput] = useState('')
+  const [eventFilter, setEventFilter] = useState('')
   const [error, setError] = useState('')
   const [replaying, setReplaying] = useState('')
 
-  const load = () => {
-    setLoading(true)
+  const load = (nextCursor?: string) => {
+    const append = Boolean(nextCursor)
+    if (append) setLoadingMore(true)
+    else setLoading(true)
     setError('')
     unwrap(
       api.GET('/api/v1/admin/webhooks/{id}/deliveries', {
-        params: { path: { id: endpoint.id }, query: { limit: 20 } },
+        params: {
+          path: { id: endpoint.id },
+          query: {
+            limit: 20,
+            ...(nextCursor ? { cursor: nextCursor } : {}),
+            ...(statusFilter ? { status: statusFilter } : {}),
+            ...(eventFilter ? { eventType: eventFilter } : {}),
+          },
+        },
       }),
     )
-      .then((page) => setItems(page.items))
+      .then((page) => {
+        setItems((current) => (append ? [...current, ...page.items] : page.items))
+        setCursor(page.nextCursor ?? '')
+      })
       .catch((err) => setError((err as Error).message))
-      .finally(() => setLoading(false))
+      .finally(() => {
+        setLoading(false)
+        setLoadingMore(false)
+      })
   }
   useEffect(() => {
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [endpoint.id])
+  }, [endpoint.id, statusFilter, eventFilter, refreshTick])
 
   async function replay(delivery: Delivery) {
     setReplaying(delivery.id)
@@ -321,70 +375,116 @@ function Deliveries({ endpoint }: { endpoint: Endpoint }) {
     }
   }
 
+  function applyFilters(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const clean = eventInput.trim()
+    if (clean === eventFilter) load()
+    else setEventFilter(clean)
+  }
+
   return (
     <div className="stack py-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium">Recent deliveries</span>
-        <Button size="sm" variant="outline" onClick={load} disabled={loading}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-medium">Delivery history</span>
+        <Button size="sm" variant="outline" onClick={() => load()} disabled={loading}>
           Refresh
         </Button>
       </div>
+      <form className="flex flex-wrap items-center gap-2" onSubmit={applyFilters}>
+        <Select
+          aria-label="Filter deliveries by status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as '' | DeliveryStatus)}
+          className="w-auto min-w-32"
+        >
+          <option value="">All statuses</option>
+          <option value="pending">Pending</option>
+          <option value="delivered">Delivered</option>
+          <option value="failed">Failed</option>
+        </Select>
+        <Input
+          type="search"
+          aria-label="Filter deliveries by event type"
+          placeholder="Filter event type (e.g. user.created)"
+          value={eventInput}
+          onChange={(e) => setEventInput(e.target.value)}
+          className="w-full max-w-xs"
+        />
+        <Button type="submit" size="sm" variant="outline" disabled={loading}>
+          Apply filters
+        </Button>
+      </form>
       {error && <Alert>{error}</Alert>}
       {loading ? (
         <Loading />
       ) : items.length === 0 ? (
-        <p className="muted text-sm">No deliveries recorded yet.</p>
+        <p className="muted text-sm">No deliveries match these filters yet.</p>
       ) : (
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Event</th>
-                <th>Status</th>
-                <th>HTTP</th>
-                <th>Attempts</th>
-                <th>When</th>
-                <th className="text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((delivery) => (
-                <tr key={delivery.id}>
-                  <td>{delivery.eventType}</td>
-                  <td>
-                    <Badge
-                      variant={
-                        delivery.status === 'delivered'
-                          ? 'success'
-                          : delivery.status === 'failed'
-                            ? 'destructive'
-                            : 'secondary'
-                      }
-                    >
-                      {delivery.status}
-                    </Badge>
-                    {delivery.errorSummary && (
-                      <span className="muted block text-xs">{delivery.errorSummary}</span>
-                    )}
-                  </td>
-                  <td>{delivery.httpStatus ?? '—'}</td>
-                  <td>{delivery.attemptCount}</td>
-                  <td>{new Date(delivery.createdAt).toLocaleString()}</td>
-                  <td className="text-right">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={Boolean(replaying)}
-                      onClick={() => void replay(delivery)}
-                    >
-                      {replaying === delivery.id ? 'Replaying…' : 'Replay'}
-                    </Button>
-                  </td>
+        <>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Event</th>
+                  <th>Status</th>
+                  <th>HTTP</th>
+                  <th>Attempts</th>
+                  <th>When</th>
+                  <th className="text-right">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {items.map((delivery) => (
+                  <tr key={delivery.id}>
+                    <td>{delivery.eventType}</td>
+                    <td>
+                      <Badge
+                        variant={
+                          delivery.status === 'delivered'
+                            ? 'success'
+                            : delivery.status === 'failed'
+                              ? 'destructive'
+                              : 'secondary'
+                        }
+                      >
+                        {delivery.status}
+                      </Badge>
+                      {delivery.errorSummary && (
+                        <span className="muted block text-xs">{delivery.errorSummary}</span>
+                      )}
+                    </td>
+                    <td>{delivery.httpStatus ?? '—'}</td>
+                    <td>{delivery.attemptCount}</td>
+                    <td>{new Date(delivery.createdAt).toLocaleString()}</td>
+                    <td className="text-right">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={Boolean(replaying)}
+                        onClick={() => void replay(delivery)}
+                      >
+                        {replaying === delivery.id ? 'Replaying…' : 'Replay'}
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {cursor && (
+            <div className="actions">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={loadingMore}
+                onClick={() => load(cursor)}
+              >
+                {loadingMore ? 'Loading…' : 'Load more'}
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </div>
   )
