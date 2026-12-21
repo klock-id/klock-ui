@@ -1152,11 +1152,11 @@ function Console({
             aria-current={page.key === topItem.key ? 'page' : undefined}
             title={collapsed ? topItem.title : undefined}
             className={cn(
-              'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
+              'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-normal transition-colors',
               collapsed && 'lg:justify-center lg:px-2',
               page.key === topItem.key
-                ? 'bg-primary/10 text-brand'
-                : 'text-foreground/80 hover:bg-muted',
+                ? 'bg-primary/10 font-medium text-brand'
+                : 'text-foreground hover:bg-muted',
             )}
           >
             <TopIcon size={17} strokeWidth={1.8} />
@@ -1189,10 +1189,10 @@ function Console({
                       type="button"
                       aria-expanded={expanded}
                       onClick={() => toggleGroup(key)}
-                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-muted"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm font-normal text-foreground hover:bg-muted"
                       title={`${group.title}: ${group.hint}`}
                     >
-                      <GroupIcon size={14} />
+                      <GroupIcon size={16} />
                       <span className="grow text-left">{group.title}</span>
                       <ChevronDown
                         size={13}
@@ -1220,10 +1220,10 @@ function Console({
                               }}
                               aria-current={page.key === item.key ? 'page' : undefined}
                               className={cn(
-                                'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+                                'flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-normal transition-colors',
                                 page.key === item.key
                                   ? 'bg-primary/10 font-medium text-brand'
-                                  : 'text-foreground/80 hover:bg-muted',
+                                  : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                               )}
                             >
                               <Icon size={16} strokeWidth={1.8} />
