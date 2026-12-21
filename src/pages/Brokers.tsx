@@ -237,6 +237,25 @@ export function Brokers() {
   const [action, setAction] = useState<Action>()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
+  const [testing, setTesting] = useState('')
+  const [testNotice, setTestNotice] = useState('')
+
+  async function testBroker(slug: string) {
+    setTesting(slug)
+    setTestNotice('')
+    try {
+      const result = await unwrap(
+        api.POST('/api/v1/admin/brokers/{brokerSlug}/test', {
+          params: { path: { brokerSlug: slug } },
+        }),
+      )
+      setTestNotice(`${slug}: ${result.message}`)
+    } catch (cause) {
+      setTestNotice(`${slug}: ${cause instanceof Error ? cause.message : 'Connection test failed.'}`)
+    } finally {
+      setTesting('')
+    }
+  }
 
   function open(next?: Action) {
     if (busy) return
@@ -315,6 +334,7 @@ export function Brokers() {
           Add provider
         </Button>
       </div>
+      {testNotice && <Alert>{testNotice}</Alert>}
       <Card>
         {error ? (
           <Alert>{error}</Alert>
@@ -382,7 +402,24 @@ export function Brokers() {
                         )}
                       </td>
                     <td>
-                      <div className="flex gap-1">
+                      <div className="flex items-center gap-1">
+                        <a
+                          className="link text-xs"
+                          href={`${tenantBase}/audit-logs?provider=${encodeURIComponent(broker.slug)}`}
+                        >
+                          Activity
+                        </a>
+                        <a className="link px-2 text-xs" href={`${tenantBase}/analytics?provider=${encodeURIComponent(broker.slug)}`}>
+                          Analytics
+                        </a>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={testing === broker.slug}
+                          onClick={() => testBroker(broker.slug)}
+                        >
+                          {testing === broker.slug ? 'Testing…' : 'Test'}
+                        </Button>
                         <Button
                           size="icon"
                           variant="ghost"

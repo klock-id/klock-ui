@@ -171,6 +171,12 @@ function validLaunchURL(raw: string) {
 }
 
 const APP_LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']
+const CANONICAL_LOGO = /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/
+
+function safeLogo(value: string | undefined) {
+  const logo = String(value ?? '')
+  return logo.length <= 132000 && CANONICAL_LOGO.test(logo) ? logo : ''
+}
 const APP_ICON_PRESETS = [
   { id: 'portal', label: 'Portal', bg: '#ede9fe', fg: '#5039f6', path: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z' },
   { id: 'dashboard', label: 'Dashboard', bg: '#e0f2fe', fg: '#0369a1', path: 'M3 13h4v8H3zM10 9h4v12h-4zM17 4h4v17h-4z' },
@@ -310,7 +316,7 @@ function ClientAppFields({ client }: { client: Client }) {
   const fileRef = useRef<HTMLInputElement>(null)
   const [description, setDescription] = useState(client.description ?? '')
   const [launchUrl, setLaunchUrl] = useState(client.launchUrl ?? '')
-  const [logo, setLogo] = useState(client.logo ?? '')
+  const [logo, setLogo] = useState(() => safeLogo(client.logo))
   const [published, setPublished] = useState(Boolean(client.published))
   const [selectedRoles, setSelectedRoles] = useState<Set<string>>(() => new Set(client.roles ?? []))
   const [selectedUsers, setSelectedUsers] = useState<Set<string>>(() => new Set(client.userIds ?? []))
@@ -359,9 +365,12 @@ function ClientAppFields({ client }: { client: Client }) {
       const result = await unwrap(
         api.POST('/api/v1/admin/apps/fetch-icon', { body: { url: target } }),
       )
-      if (result.logo) {
-        setLogo(result.logo)
+      const fetchedLogo = safeLogo(result.logo)
+      if (fetchedLogo) {
+        setLogo(fetchedLogo)
         setLogoMessage(`Icon loaded from ${result.sourceUrl || target}. Save publishing to apply.`)
+      } else if (result.logo) {
+        setLogoMessage('The fetched icon was not a valid PNG. Try another URL or upload a logo.', true)
       }
     } catch (error) {
       setLogoMessage(error instanceof Error ? error.message : 'Could not fetch an icon.', true)
@@ -994,6 +1003,7 @@ function buildClientExamples(client: Client, preset: PresetKey, issuer: string) 
     client.tokenEndpointAuthMethod ??
     (client.confidential === false ? 'none' : 'client_secret_basic')
   const redirect = client.redirectUris?.[0] ?? 'https://app.example.com/callback'
+  const requirePkce = client.requirePkce !== false
   const examples: { label: string; code: string }[] = []
   if (isM2M) {
     examples.push({ label: 'curl', code: primary })
@@ -1030,18 +1040,13 @@ token = httpx.post(
     examples.push({ label: 'JavaScript (PKCE)', code: primary })
     examples.push({
       label: 'React (PKCE)',
-      code: `const authUrl = new URL(${JSON.stringify(`${issuer}/oauth2/authorize`)});
-authUrl.searchParams.set('response_type', 'code');
-authUrl.searchParams.set('client_id', ${JSON.stringify(clientId)});
-authUrl.searchParams.set('redirect_uri', ${JSON.stringify(redirect)});
-authUrl.searchParams.set('scope', ${JSON.stringify(client.scopes?.join(' ') || 'openid profile email')});
-authUrl.searchParams.set('code_challenge', await s256Challenge(verifier));
-authUrl.searchParams.set('code_challenge_method', 'S256');
-window.location.assign(authUrl.toString());`,
+      code: `// Call startSignIn() from an event handler and exchangeCode(code) in your callback route.
+${primary}`,
     })
     return examples
   }
   examples.push({ label: 'Next.js (server-side BFF)', code: primary })
+  const goVerifier = requirePkce ? '\nform.Set("code_verifier", verifier) // read from the session cookie set at login' : ''
   examples.push({
     label: 'Go',
     code: method === 'client_secret_post'
@@ -1051,26 +1056,27 @@ window.location.assign(authUrl.toString());`,
     "redirect_uri": {${JSON.stringify(redirect)}},
 }
 form.Set("client_id", ${JSON.stringify(clientId)})
-form.Set("client_secret", os.Getenv("KLOCK_CLIENT_SECRET"))
+form.Set("client_secret", os.Getenv("KLOCK_CLIENT_SECRET"))${goVerifier}
 req, _ := http.NewRequest("POST", ${JSON.stringify(`${issuer}/oauth2/token`)}, strings.NewReader(form.Encode()))
 req.Header.Set("Content-Type", "application/x-www-form-urlencoded")`
       : `form := url.Values{
     "grant_type": {"authorization_code"},
     "code": {code},
     "redirect_uri": {${JSON.stringify(redirect)}},
-}
+}${goVerifier}
 req, _ := http.NewRequest("POST", ${JSON.stringify(`${issuer}/oauth2/token`)}, strings.NewReader(form.Encode()))
 req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 req.SetBasicAuth(${JSON.stringify(clientId)}, os.Getenv("KLOCK_CLIENT_SECRET"))`,
   })
+  const pyVerifier = requirePkce ? ', "code_verifier": verifier' : ''
   examples.push({
     label: 'Python',
     code: `import os, httpx
 token = httpx.post(
     ${JSON.stringify(`${issuer}/oauth2/token`)},
     ${method === 'client_secret_post'
-      ? `data={"grant_type": "authorization_code", "code": code, "redirect_uri": ${JSON.stringify(redirect)}, "client_id": ${JSON.stringify(clientId)}, "client_secret": os.environ["KLOCK_CLIENT_SECRET"]},`
-      : `auth=(${JSON.stringify(clientId)}, os.environ["KLOCK_CLIENT_SECRET"]), data={"grant_type": "authorization_code", "code": code, "redirect_uri": ${JSON.stringify(redirect)}},`}
+      ? `data={"grant_type": "authorization_code", "code": code, "redirect_uri": ${JSON.stringify(redirect)}, "client_id": ${JSON.stringify(clientId)}, "client_secret": os.environ["KLOCK_CLIENT_SECRET"]${pyVerifier}},`
+      : `auth=(${JSON.stringify(clientId)}, os.environ["KLOCK_CLIENT_SECRET"]), data={"grant_type": "authorization_code", "code": code, "redirect_uri": ${JSON.stringify(redirect)}${pyVerifier}},`}
 ).json()`,
   })
   return examples
@@ -1097,21 +1103,70 @@ function buildCreatedSnippet(client: Client, preset: PresetKey, issuer: string) 
   }
   if (preset === 'spa' || client.confidential === false) {
     return `// Public PKCE client — no client secret
+const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+sessionStorage.setItem('pkce_verifier', verifier);
 const authUrl = new URL(${JSON.stringify(`${issuer}/oauth2/authorize`)});
 authUrl.searchParams.set('response_type', 'code');
 authUrl.searchParams.set('client_id', ${JSON.stringify(clientId)});
 authUrl.searchParams.set('redirect_uri', ${JSON.stringify(redirect)});
 authUrl.searchParams.set('scope', ${JSON.stringify(scopes)});
-authUrl.searchParams.set('code_challenge', YOUR_S256_CHALLENGE);
-authUrl.searchParams.set('code_challenge_method', 'S256');`
+authUrl.searchParams.set('code_challenge', challenge);
+authUrl.searchParams.set('code_challenge_method', 'S256');
+window.location.assign(authUrl);
+
+// On your redirect URI, exchange the authorization code:
+async function exchangeCode(code) {
+  const response = await fetch(${JSON.stringify(`${issuer}/oauth2/token`)}, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: ${JSON.stringify(redirect)},
+      client_id: ${JSON.stringify(clientId)},
+      code_verifier: sessionStorage.getItem('pkce_verifier'),
+    }),
+  });
+  return response.json();
+}`
   }
   if (preset === 'web') {
     const requirePkce = client.requirePkce !== false
-    const verifierLine = requirePkce ? '\n      code_verifier: body.verifier,' : ''
+    const verifierSetup = requirePkce
+      ? `\n  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');`
+      : ''
+    const pkceParams = requirePkce
+      ? `\n  authUrl.searchParams.set('code_challenge', challenge);
+  authUrl.searchParams.set('code_challenge_method', 'S256');`
+      : ''
+    const redirectReturn = requirePkce
+      ? `\n  const headers = new Headers({ Location: authUrl.toString() });
+  headers.append('Set-Cookie', 'pkce_verifier=' + verifier + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600');
+  return new Response(null, { status: 302, headers });`
+      : '\n  return Response.redirect(authUrl);'
+    const verifierRead = requirePkce
+      ? `\n  const verifier = request.cookies.get('pkce_verifier')?.value;\n  if (!verifier) return Response.json({ error: 'missing_pkce_verifier' }, { status: 400 });`
+      : ''
+    const verifierLine = requirePkce ? '\n      code_verifier: verifier,' : ''
     if (method === 'client_secret_post') {
-      return `// Next.js Route Handler (server-side BFF)
-export async function POST(request) {
-  const body = await request.json();
+      return `// 1. Start sign-in: app/api/auth/login/route.js
+import crypto from 'node:crypto';
+export async function GET() {
+  const authUrl = new URL(${JSON.stringify(`${issuer}/oauth2/authorize`)});
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', ${JSON.stringify(clientId)});
+  authUrl.searchParams.set('redirect_uri', ${JSON.stringify(redirect)});
+  authUrl.searchParams.set('scope', ${JSON.stringify(scopes)});
+  authUrl.searchParams.set('state', crypto.randomUUID());${verifierSetup}${pkceParams}${redirectReturn}
+}
+
+// 2. Exchange code: app/api/auth/callback/route.js
+export async function GET(request) {
+  const code = new URL(request.url).searchParams.get('code');
+  if (!code) return Response.json({ error: 'missing_code' }, { status: 400 });${verifierRead}
   const response = await fetch(${JSON.stringify(`${issuer}/oauth2/token`)}, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -1119,22 +1174,34 @@ export async function POST(request) {
       grant_type: 'authorization_code',
       client_id: ${JSON.stringify(clientId)},
       client_secret: process.env.KLOCK_CLIENT_SECRET,
-      code: body.code,
+      code,
       redirect_uri: ${JSON.stringify(redirect)},${verifierLine}
     }),
   });
   return Response.json(await response.json());
 }`
     }
-    return `// Next.js Route Handler (server-side BFF)
-export async function POST(request) {
-  const body = await request.json();
+    return `// 1. Start sign-in: app/api/auth/login/route.js
+import crypto from 'node:crypto';
+export async function GET() {
+  const authUrl = new URL(${JSON.stringify(`${issuer}/oauth2/authorize`)});
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', ${JSON.stringify(clientId)});
+  authUrl.searchParams.set('redirect_uri', ${JSON.stringify(redirect)});
+  authUrl.searchParams.set('scope', ${JSON.stringify(scopes)});
+  authUrl.searchParams.set('state', crypto.randomUUID());${verifierSetup}${pkceParams}${redirectReturn}
+}
+
+// 2. Exchange code: app/api/auth/callback/route.js
+export async function GET(request) {
+  const code = new URL(request.url).searchParams.get('code');
+  if (!code) return Response.json({ error: 'missing_code' }, { status: 400 });${verifierRead}
   const response = await fetch(${JSON.stringify(`${issuer}/oauth2/token`)}, {
     method: 'POST',
     headers: { Authorization: 'Basic ' + btoa(${JSON.stringify(clientId)} + ':' + process.env.KLOCK_CLIENT_SECRET), 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'authorization_code',
-      code: body.code,
+      code,
       redirect_uri: ${JSON.stringify(redirect)},${verifierLine}
     }),
   });
@@ -1142,15 +1209,29 @@ export async function POST(request) {
 }`
   }
   const requirePkce = client.requirePkce !== false
-  const pkceLines = requirePkce
-    ? `\nauthUrl.searchParams.set('code_challenge', YOUR_S256_CHALLENGE);\nauthUrl.searchParams.set('code_challenge_method', 'S256');`
-    : ''
-  return `// Authorization Code${requirePkce ? ' + PKCE' : ''} request
+  if (requirePkce) {
+    return `// Authorization Code + PKCE (S256) request
+const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+sessionStorage.setItem('pkce_verifier', verifier);
 const authUrl = new URL(${JSON.stringify(`${issuer}/oauth2/authorize`)});
 authUrl.searchParams.set('response_type', 'code');
 authUrl.searchParams.set('client_id', ${JSON.stringify(clientId)});
 authUrl.searchParams.set('redirect_uri', ${JSON.stringify(redirect)});
-authUrl.searchParams.set('scope', ${JSON.stringify(scopes)});${pkceLines}`
+authUrl.searchParams.set('scope', ${JSON.stringify(scopes)});
+authUrl.searchParams.set('code_challenge', challenge);
+authUrl.searchParams.set('code_challenge_method', 'S256');
+window.location.assign(authUrl);
+
+// Exchange the code server-side at ${issuer}/oauth2/token with your client credentials and code_verifier.`
+  }
+  return `// Authorization Code request
+const authUrl = new URL(${JSON.stringify(`${issuer}/oauth2/authorize`)});
+authUrl.searchParams.set('response_type', 'code');
+authUrl.searchParams.set('client_id', ${JSON.stringify(clientId)});
+authUrl.searchParams.set('redirect_uri', ${JSON.stringify(redirect)});
+authUrl.searchParams.set('scope', ${JSON.stringify(scopes)});`
 }
 
 function ClientCreatedCard({
@@ -1507,7 +1588,13 @@ export function Clients() {
                         </div>
                       </td>
                       <td>
-                        <div className="flex gap-1">
+                        <div className="flex items-center gap-1">
+                          <a
+                            className="link text-xs"
+                            href={`${tenantBase}/analytics?application_id=${encodeURIComponent(client.clientId)}`}
+                          >
+                            Activity
+                          </a>
                           <Button
                             size="icon"
                             variant="ghost"
