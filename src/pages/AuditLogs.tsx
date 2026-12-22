@@ -1,8 +1,21 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import * as Drawer from '@radix-ui/react-dialog'
-import { ChevronLeft, ChevronRight, Download, ExternalLink, Search, X } from 'lucide-react'
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  LoaderCircle,
+  Plus,
+  Search,
+  ShieldAlert,
+  Unlock,
+  X,
+} from 'lucide-react'
 import { auditQuery, auditRoute, type AuditFilters } from '../lib/monitoring'
-import { api, tenantBase, unwrap } from '../api/client'
+import { diagnoseAuditEntry, type AuditDiagnosis, type RemediationAction } from '../lib/remediation'
+import { api, consoleBase, unwrap } from '../api/client'
 import type { components } from '../api/schema'
 import { Alert, Badge, Button, Card, Empty, Input, Loading, Select } from '../components/ui'
 
@@ -201,7 +214,7 @@ export function AuditLogs() {
   function navigate(filters: AuditFilters, cursors: string[] = [], event = '', replace = false) {
     const q = new URLSearchParams(auditQuery(filters, cursors.at(-1)))
     if (event) q.set('event', event)
-    const url = `${tenantBase}/audit-logs${q.size ? `?${q}` : ''}`
+    const url = `${consoleBase}/audit-logs${q.size ? `?${q}` : ''}`
     const state = { auditCursors: cursors, auditOpener: !!event }
     if (replace) history.replaceState(state, '', url)
     else history.pushState(state, '', url)
@@ -469,6 +482,7 @@ export function AuditLogs() {
             {!details && (result?.error ? <Alert>{result.error}</Alert> : <Loading />)}
         {details && (
           <div className="stack p-5 text-sm wrap-anywhere">
+            <DiagnosisCard key={details.id} entry={details} />
             <dl className="grid grid-cols-[minmax(6rem,30%)_minmax(0,1fr)] gap-3">
               <dt className="text-muted-foreground">Event</dt><dd className="font-mono">{details.action}</dd>
               <dt className="text-muted-foreground">Event ID</dt><dd className="font-mono">{details.id}</dd>
@@ -493,20 +507,20 @@ export function AuditLogs() {
             </dl>
             <div className="flex flex-wrap gap-3 text-xs">
               {details.actorId && details.actorType === 'user' && (
-                <a className="link" href={`${tenantBase}/users?user=${encodeURIComponent(details.actorId)}`}>
+                <a className="link" href={`${consoleBase}/users?user=${encodeURIComponent(details.actorId)}`}>
                   View user
                 </a>
               )}
               {details.targetType === 'user' && details.targetId && details.targetId !== details.actorId && (
-                <a className="link" href={`${tenantBase}/users?user=${encodeURIComponent(details.targetId)}`}>View affected user</a>
+                <a className="link" href={`${consoleBase}/users?user=${encodeURIComponent(details.targetId)}`}>View affected user</a>
               )}
               {details.provider && (
-                <a className="link" href={`${tenantBase}/analytics?provider=${encodeURIComponent(details.provider)}`}>View provider activity</a>
+                <a className="link" href={`${consoleBase}/analytics?provider=${encodeURIComponent(details.provider)}`}>View provider activity</a>
               )}
               {details.organizationId && (
                 <a
                   className="link"
-                  href={`${tenantBase}/organizations?org=${encodeURIComponent(details.organizationId)}`}
+                  href={`${consoleBase}/orgs/${encodeURIComponent(details.organizationId)}/overview`}
                 >
                   View organization
                 </a>
@@ -514,7 +528,7 @@ export function AuditLogs() {
               {details.clientId && (
                 <a
                   className="link"
-                  href={`${tenantBase}/analytics?application_id=${encodeURIComponent(details.clientId)}`}
+                  href={`${consoleBase}/analytics?application_id=${encodeURIComponent(details.clientId)}`}
                 >
                   View application activity
                 </a>
@@ -522,7 +536,7 @@ export function AuditLogs() {
               {details.actorId && details.actorType === 'user' && (
                 <a
                   className="link"
-                  href={`${tenantBase}/users?user=${encodeURIComponent(details.actorId)}&view=sessions`}
+                  href={`${consoleBase}/users?user=${encodeURIComponent(details.actorId)}&tab=security`}
                 >
                   View user sessions
                 </a>
@@ -536,6 +550,129 @@ export function AuditLogs() {
           </Drawer.Content>
         </Drawer.Portal>
       </Drawer.Root>
+    </div>
+  )
+}
+
+function DiagnosisCard({ entry }: { entry: Entry }) {
+  const diagnosis: AuditDiagnosis | null = diagnoseAuditEntry(entry)
+  const [status, setStatus] = useState<Record<number, { state: 'idle' | 'loading' | 'success' | 'error'; message?: string }>>({})
+
+  if (!diagnosis) return null
+
+  async function runAction(index: number, action: RemediationAction) {
+    if (action.type === 'navigate') return
+    setStatus((prev) => ({ ...prev, [index]: { state: 'loading' } }))
+    try {
+      if (action.type === 'unlock_user') {
+        await unwrap(api.POST('/api/v1/admin/users/{id}/unlock', { params: { path: { id: action.userId } } }))
+        setStatus((prev) => ({ ...prev, [index]: { state: 'success', message: 'User unlocked.' } }))
+      } else if (action.type === 'add_redirect_uri') {
+        const list = await unwrap(api.GET('/api/v1/admin/clients'))
+        const client = list.find((c) => c.clientId === action.clientId || c.id === action.clientId)
+        if (!client) {
+          throw new Error(`Application "${action.clientId}" was not found.`)
+        }
+        const {
+          id: _id,
+          logo: _logo,
+          launchUrl: _launchUrl,
+          published: _published,
+          roles: _roles,
+          userIds: _userIds,
+          ...clientInput
+        } = client
+        const nextUris = Array.from(new Set([...(client.redirectUris ?? []), action.redirectUri]))
+        await unwrap(
+          api.PUT('/api/v1/admin/clients/{id}', {
+            params: { path: { id: client.id } },
+            body: { ...clientInput, redirectUris: nextUris },
+          }),
+        )
+        setStatus((prev) => ({
+          ...prev,
+          [index]: { state: 'success', message: `Added ${action.redirectUri}` },
+        }))
+      }
+    } catch (err) {
+      setStatus((prev) => ({
+        ...prev,
+        [index]: {
+          state: 'error',
+          message: err instanceof Error ? err.message : 'Remediation action failed.',
+        },
+      }))
+    }
+  }
+
+  return (
+    <div
+      className={
+        diagnosis.severity === 'high'
+          ? 'stack rounded-xl border border-destructive/40 bg-destructive/5 p-4'
+          : 'stack rounded-xl border border-amber-500/40 bg-amber-500/5 p-4'
+      }
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2 font-semibold">
+          <ShieldAlert
+            size={16}
+            className={diagnosis.severity === 'high' ? 'shrink-0 text-destructive' : 'shrink-0 text-amber-600'}
+          />
+          <span>Diagnosis &amp; Remediation: {diagnosis.title}</span>
+        </div>
+        <Badge variant={diagnosis.severity === 'high' ? 'destructive' : 'secondary'}>
+          {diagnosis.severity}
+        </Badge>
+      </div>
+      <p className="text-xs leading-relaxed text-muted-foreground">{diagnosis.summary}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        {diagnosis.actions.map((action, index) => {
+          if (action.type === 'navigate') {
+            return (
+              <Button key={`${action.type}-${index}`} asChild size="sm" variant="outline">
+                <a href={action.path}>
+                  {action.label} <ExternalLink size={13} />
+                </a>
+              </Button>
+            )
+          }
+          const actState = status[index]?.state ?? 'idle'
+          return (
+            <Button
+              key={`${action.type}-${index}`}
+              type="button"
+              size="sm"
+              variant={actState === 'success' ? 'outline' : 'default'}
+              disabled={actState === 'loading' || actState === 'success'}
+              onClick={() => runAction(index, action)}
+            >
+              {actState === 'loading' ? (
+                <LoaderCircle size={13} className="animate-spin" />
+              ) : actState === 'success' ? (
+                <Check size={13} />
+              ) : action.type === 'unlock_user' ? (
+                <Unlock size={13} />
+              ) : (
+                <Plus size={13} />
+              )}
+              {actState === 'success'
+                ? status[index]?.message || 'Done'
+                : actState === 'loading'
+                  ? 'Applying…'
+                  : action.label}
+            </Button>
+          )
+        })}
+      </div>
+      {Object.values(status).some((s) => s.state === 'error' && s.message) && (
+        <Alert>
+          {Object.values(status)
+            .filter((s) => s.state === 'error' && s.message)
+            .map((s) => s.message)
+            .join(' ')}
+        </Alert>
+      )}
     </div>
   )
 }

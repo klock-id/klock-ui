@@ -5,7 +5,7 @@ import { tenantClient } from './tenant'
 
 const created = tenantClient(location)
 export const api = created.api as unknown as Client<paths>
-export const { tenantSlug, tenantBase } = created
+export const { tenantSlug, tenantBase, consoleBase, personalPath } = created
 
 export class RequestError extends Error {
   constructor(
