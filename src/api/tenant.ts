@@ -1,12 +1,17 @@
 import { createKlockClient } from '@klock-id/js'
 
 export function tenantClient(page: Pick<Location, 'origin' | 'pathname'>) {
-  const tenantSlug = page.pathname.match(/^\/t\/([a-zA-Z0-9_-]+)\//)?.[1] ?? ''
-  const tenantBase = tenantSlug ? `/t/${tenantSlug}` : ''
+  const tenantSlug = page.pathname.match(/^\/(?:dashboard|t)\/([a-zA-Z0-9_-]+)(?:\/|$)/)?.[1] ?? ''
+  const effectiveSlug =
+    tenantSlug || (page.pathname === '/apps' || page.pathname === '/account' ? 'default' : '')
+  const tenantBase = effectiveSlug ? `/t/${effectiveSlug}` : ''
+  const consoleBase = `/dashboard/${effectiveSlug || 'default'}`
+  const personalPath = (section: 'apps' | 'account'): string =>
+    !tenantSlug || tenantSlug === 'default' ? `/${section}` : `${consoleBase}/${section}`
   const api = createKlockClient({
     baseUrl: page.origin + tenantBase,
-    tenant: tenantSlug,
+    tenant: effectiveSlug,
     sdkAdapter: 'klock-ui/0.1.0',
   })
-  return { api, tenantSlug, tenantBase }
+  return { api, tenantSlug, tenantBase, consoleBase, personalPath }
 }
