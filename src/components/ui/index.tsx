@@ -96,12 +96,14 @@ export function Dialog({
   onOpenChange,
   children,
   description,
+  className,
 }: {
   title: string
   open: boolean
   onOpenChange: (open: boolean) => void
   children: ReactNode
   description?: string
+  className?: string
 }) {
   return (
     <Popup.Root open={open} onOpenChange={onOpenChange}>
@@ -109,7 +111,10 @@ export function Dialog({
         <Popup.Overlay className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]" />
         <Popup.Content
           {...(!description && { 'aria-describedby': undefined })}
-          className="fixed top-1/2 left-1/2 z-50 max-h-[90dvh] w-[min(94vw,34rem)] -translate-1/2 overflow-auto rounded-2xl border bg-card p-6 shadow-xl"
+          className={cn(
+            'fixed top-1/2 left-1/2 z-50 max-h-[90dvh] w-[min(94vw,34rem)] -translate-1/2 overflow-auto rounded-2xl border bg-card p-6 shadow-xl',
+            className,
+          )}
         >
           <Popup.Title className="mb-4 pr-8 text-lg font-semibold tracking-tight">{title}</Popup.Title>
           {description && <Popup.Description className="muted mb-5">{description}</Popup.Description>}
