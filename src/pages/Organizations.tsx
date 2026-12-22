@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react'
-import { ArrowLeft, MailPlus, Plus, UserPlus } from 'lucide-react'
-import { api, tenantBase, unwrap, useLoad } from '../api/client'
+import { ArrowLeft, ArrowUpRight, MailPlus, Plus, UserPlus } from 'lucide-react'
+import { api, consoleBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
+import type { OrgSection } from './OrganizationConsole'
 import {
   Alert,
   Badge,
@@ -18,7 +19,11 @@ import {
 
 type Organization = components['schemas']['AdminOrganization']
 
-export function Organizations() {
+export function Organizations({
+  onOpenOrgConsole,
+}: {
+  onOpenOrgConsole?: (orgId: string, section?: OrgSection) => void
+} = {}) {
   const { data, loading, error, reload } = useLoad(() => unwrap(api.GET('/api/v1/admin/organizations')))
   const [orgId, setOrgId] = useState(() => new URLSearchParams(location.search).get('org') || '')
   const [query, setQuery] = useState('')
@@ -29,6 +34,14 @@ export function Organizations() {
   const visible = data?.filter(
     (row) => row.name.toLowerCase().includes(filter) || row.slug.includes(filter),
   )
+
+  function openConsole(id: string, section: OrgSection = 'overview') {
+    if (onOpenOrgConsole) {
+      onOpenOrgConsole(id, section)
+    } else {
+      location.assign(`${consoleBase}/orgs/${encodeURIComponent(id)}/${section}`)
+    }
+  }
 
   return (
     <div className="stack">
@@ -48,6 +61,7 @@ export function Organizations() {
           back={() => setOrgId('')}
           reload={reload}
           showToken={setSecret}
+          onOpenOrgConsole={() => openConsole(org.id, 'overview')}
         />
       ) : (
         <>
@@ -98,9 +112,18 @@ export function Organizations() {
                           <td>{row.members.length}</td>
                           <td>{row.invites.length}</td>
                           <td className="text-right">
-                            <Button size="sm" variant="outline" onClick={() => setOrgId(row.id)}>
-                              Manage
-                            </Button>
+                            <div className="flex justify-end gap-2">
+                              <Button
+                                size="sm"
+                                variant="default"
+                                onClick={() => openConsole(row.id, 'overview')}
+                              >
+                                Open Organization Console <ArrowUpRight size={14} />
+                              </Button>
+                              <Button size="sm" variant="outline" onClick={() => setOrgId(row.id)}>
+                                Manage
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -177,11 +200,13 @@ function Workspace({
   back,
   reload,
   showToken,
+  onOpenOrgConsole,
 }: {
   org: Organization
   back: () => void
   reload: () => void
   showToken: (token: string) => void
+  onOpenOrgConsole: () => void
 }) {
   const directory = useLoad(() =>
     Promise.all([unwrap(api.GET('/api/v1/admin/users')), unwrap(api.GET('/api/v1/admin/roles'))]),
@@ -247,13 +272,16 @@ function Workspace({
           <Badge variant="secondary">{org.slug}</Badge>
           <a
             className="link text-xs"
-            href={`${tenantBase}/audit-logs?organization_id=${encodeURIComponent(org.id)}`}
+            href={`${consoleBase}/audit-logs?organization_id=${encodeURIComponent(org.id)}`}
           >
             Customer activity
           </a>
-          <a className="link text-xs" href={`${tenantBase}/analytics?organization_id=${encodeURIComponent(org.id)}`}>
+          <a className="link text-xs" href={`${consoleBase}/analytics?organization_id=${encodeURIComponent(org.id)}`}>
             Analytics
           </a>
+          <Button size="sm" variant="outline" onClick={onOpenOrgConsole}>
+            Open Organization Console <ArrowUpRight size={14} />
+          </Button>
         </div>
       </div>
       {directory.loading && <Loading />}
