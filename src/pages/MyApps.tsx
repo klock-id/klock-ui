@@ -54,6 +54,17 @@ function launchHost(href: string) {
   }
 }
 
+function appProtocol(app: MyApp): 'SAML 2.0' | 'OIDC' {
+  const proto = (app as { protocol?: string }).protocol?.toLowerCase()
+  if (proto === 'saml' || proto === 'saml2' || proto === 'saml 2.0') return 'SAML 2.0'
+  try {
+    if (new URL(app.launchUrl).pathname.includes('/saml/')) return 'SAML 2.0'
+  } catch {
+    if (app.launchUrl.includes('/saml/')) return 'SAML 2.0'
+  }
+  return 'OIDC'
+}
+
 function initials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean)
   if (parts.length > 1) return (parts[0][0] + parts[1][0]).toUpperCase()
@@ -349,6 +360,7 @@ export function MyApps({
 
   function AppTile({ app, list, sectionKey }: { app: AppEntry; list: boolean; sectionKey: string }) {
     const favorite = favorites.has(app.id)
+    const protocol = appProtocol(app)
     const menuKey = `${sectionKey}:${app.id}`
     const menuOpen = openMenu === menuKey
 
@@ -367,14 +379,26 @@ export function MyApps({
           menuOpen && 'z-30',
         )}
       >
-        {favorite && !list && (
-          <span
-            className="absolute top-2 left-2 z-10 flex size-5 items-center justify-center rounded-full text-amber-500"
-            title="Favorited"
-            aria-hidden="true"
+        {!list && (
+          <button
+            type="button"
+            aria-label={favorite ? `Remove ${app.name} from favorites` : `Pin ${app.name} to favorites`}
+            aria-pressed={favorite}
+            title={favorite ? 'Remove from favorites' : 'Pin to favorites'}
+            onClick={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              toggleFavorite(app.id)
+            }}
+            className={cn(
+              'absolute top-1.5 left-1.5 z-20 flex size-7 items-center justify-center rounded-md transition-opacity hover:bg-muted focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring',
+              favorite
+                ? 'text-amber-500 opacity-100'
+                : 'text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+            )}
           >
-            <Star size={12} className="fill-current" />
-          </span>
+            <Star size={14} className={favorite ? 'fill-amber-400 text-amber-500' : ''} />
+          </button>
         )}
 
         <Button
@@ -427,7 +451,7 @@ export function MyApps({
             <div className="mt-1 flex flex-col gap-1.5 border-t px-2 pt-2 pb-1">
               {app.host && <span className="truncate font-mono text-[11px] text-muted-foreground">{app.host}</span>}
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
-                <ShieldCheck size={12} className="text-emerald-600 dark:text-emerald-400" /> OIDC SSO
+                <ShieldCheck size={12} className="text-emerald-600 dark:text-emerald-400" /> {protocol}
               </span>
               {app.description && (
                 <p className="line-clamp-3 text-[11px] leading-relaxed text-muted-foreground">{app.description}</p>
@@ -471,7 +495,7 @@ export function MyApps({
         {list && (
           <div className="relative z-20 flex shrink-0 items-center gap-2">
             <Badge variant="secondary" className="hidden gap-1 sm:inline-flex">
-              <ShieldCheck size={12} /> OIDC SSO
+              <ShieldCheck size={12} /> {protocol}
             </Badge>
             <Button
               type="button"
@@ -606,7 +630,12 @@ export function MyApps({
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === 'Escape' && query) {
+                    if (event.key === 'Enter' && matched.length > 0) {
+                      event.preventDefault()
+                      const top = matched[0]
+                      remember(top.id)
+                      window.open(top.href, '_blank', 'noopener,noreferrer')
+                    } else if (event.key === 'Escape' && query) {
                       event.preventDefault()
                       setQuery('')
                     } else if (event.key === 'Escape') {
