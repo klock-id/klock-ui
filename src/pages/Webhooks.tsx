@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, type FormEvent } from 'react'
 import { History, Plus, RotateCw, Trash2 } from 'lucide-react'
-import { api, tenantBase, unwrap, useLoad } from '../api/client'
+import { api, consoleBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
   Alert,
@@ -111,7 +111,7 @@ export function Webhooks() {
           POST deliveries are signed with HMAC-SHA256 in <code>X-Klock-Signature</code>.
         </p>
         <div className="flex flex-wrap gap-2">
-          <a className="link self-center text-sm" href={`${tenantBase}/audit-logs?search=webhook.`}>
+          <a className="link self-center text-sm" href={`${consoleBase}/audit-logs?search=webhook.`}>
             Webhook activity
           </a>
           <Button disabled={busy} onClick={() => show({ kind: 'create' })}>
@@ -163,7 +163,7 @@ export function Webhooks() {
                             >
                               {endpoint.url}
                             </button>
-                            <a className="link block text-xs" href={`${tenantBase}/audit-logs?search=${encodeURIComponent(endpoint.id)}`}>
+                            <a className="link block text-xs" href={`${consoleBase}/audit-logs?search=${encodeURIComponent(endpoint.id)}`}>
                               Endpoint activity
                             </a>
                           </td>
