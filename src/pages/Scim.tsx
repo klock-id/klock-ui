@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
-import { api, tenantBase, unwrap, useLoad } from '../api/client'
+import { api, consoleBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import {
   Alert,
@@ -85,14 +85,15 @@ export function Scim({ issuer }: { issuer: string }) {
     <div className="stack">
       <div className="toolbar">
         <p className="muted">
-          SCIM 2.0 lets identity providers provision users and groups automatically. Bearer tokens
+          Inbound SCIM 2.0 directory sync lets identity providers provision users and groups
+          automatically for both Workforce IdP (tenant-wide) and org-scoped B2B SaaS. Bearer tokens
           are shown once.
         </p>
         <div className="flex flex-wrap gap-2">
-          <a className="link self-center text-sm" href={`${tenantBase}/audit-logs?search=scim.`}>
+          <a className="link self-center text-sm" href={`${consoleBase}/audit-logs?search=scim.`}>
             Provisioning history
           </a>
-          <a className="link self-center text-sm" href={`${tenantBase}/security-alerts?alert_type=scim_failure`}>
+          <a className="link self-center text-sm" href={`${consoleBase}/security-alerts?alert_type=scim_failure`}>
             Unresolved failures
           </a>
           <Button disabled={busy} onClick={() => setCreating(true)}>
@@ -137,7 +138,10 @@ export function Scim({ issuer }: { issuer: string }) {
                 <span role="status" className="muted">{copyStatus}</span>
               </div>
             </li>
-            <li>Create a token scoped to the customer organization and paste it as the bearer token.</li>
+            <li>
+              Create a tenant-wide token (Workforce IdP) or a token scoped to a customer
+              organization (B2B SaaS) and paste it as the bearer token.
+            </li>
             <li>Test the connection, then sync a user or group. Configure role mappings below after the first sync.</li>
           </ol>
           {stats.data.lastFailureAt && <p className="text-destructive">Last failure: {new Date(stats.data.lastFailureAt).toLocaleString()}</p>}

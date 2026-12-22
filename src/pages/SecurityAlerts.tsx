@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, tenantBase, unwrap } from '../api/client'
+import { api, consoleBase, unwrap } from '../api/client'
 import type { components, operations } from '../api/schema'
 import { Alert, Badge, Button, Card, Dialog, Empty, Loading, Select, Textarea } from '../components/ui'
 
@@ -20,7 +20,7 @@ function investigationLink(incident: Incident) {
   if (incident.eventId) query.set('event', incident.eventId)
   else if (incident.actorId) query.set('actor_id', incident.actorId)
   else if (incident.resourceId) query.set('search', incident.resourceId)
-  return `${tenantBase}/audit-logs${query.size ? `?${query}` : ''}`
+  return `${consoleBase}/audit-logs${query.size ? `?${query}` : ''}`
 }
 
 function IncidentHistory({ incident }: { incident: Incident }) {
@@ -72,7 +72,7 @@ export function SecurityAlerts() {
     if (alertType) filters.alert_type = alertType
     const params = new URLSearchParams(filters)
     if (status === 'all') params.set('status', 'all')
-    history.replaceState(null, '', `${tenantBase}/security-alerts?${params}`)
+    history.replaceState(null, '', `${consoleBase}/security-alerts?${params}`)
     unwrap(api.GET('/api/v1/admin/security-alerts', {
       params: { query: { ...filters, limit: 50, cursor } },
       signal: controller.signal,

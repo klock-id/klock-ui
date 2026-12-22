@@ -1,7 +1,25 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { KeyRound, Monitor, Plus, ShieldCheck, Trash2, Upload } from 'lucide-react'
-import { api, tenantBase, unwrap, useLoad } from '../api/client'
+import * as Drawer from '@radix-ui/react-dialog'
+import {
+  Building2,
+  Check,
+  Copy,
+  ExternalLink,
+  History,
+  KeyRound,
+  Lock,
+  Monitor,
+  Plus,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Unlock,
+  Upload,
+  X,
+} from 'lucide-react'
+import { api, consoleBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
+import type { OrgSection } from './OrganizationConsole'
 import {
   Alert,
   Badge,
@@ -17,19 +35,50 @@ import {
 } from '../components/ui'
 
 type User = components['schemas']['AdminUser']
+type UserDetail = components['schemas']['AdminUserDetail']
 type Role = components['schemas']['AdminRole']
 type Patch = components['schemas']['UserPatch']
 type ImportItem = components['schemas']['UserImportItem']
 type ImportResult = components['schemas']['UserImportResult']['results'][number]
-type Selection = { user: User; mode: 'profile' | 'sessions' | 'status' | 'resetMfa' | 'delete' }
+type DrawerTab = 'profile' | 'organizations' | 'security' | 'activity'
+type Selection = { user: User; mode: 'status' | 'resetMfa' | 'delete' }
 
-export function Users() {
+const DRAWER_TABS: { key: DrawerTab; label: string }[] = [
+  { key: 'profile', label: 'Profile' },
+  { key: 'organizations', label: 'Organizations & Roles' },
+  { key: 'security', label: 'Auth & Security' },
+  { key: 'activity', label: 'Recent Activity' },
+]
+
+function readUserDrawerFromSearch(search: string): { userId: string; tab: DrawerTab } | null {
+  const params = new URLSearchParams(search)
+  const userId = params.get('user')
+  if (!userId) return null
+  const rawTab = params.get('tab')
+  const legacyView = params.get('view')
+  const tab: DrawerTab =
+    rawTab && DRAWER_TABS.some((t) => t.key === rawTab)
+      ? (rawTab as DrawerTab)
+      : legacyView === 'sessions'
+        ? 'security'
+        : 'profile'
+  return { userId, tab }
+}
+
+export function Users({
+  onOpenOrgConsole,
+}: {
+  navigate?: (key: string) => void
+  onOpenOrgConsole?: (orgId: string, section?: OrgSection) => void
+} = {}) {
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [roleFilter, setRoleFilter] = useState('all')
   const [mfaFilter, setMfaFilter] = useState('all')
+  const [drawerState, setDrawerState] = useState<{ userId: string; tab: DrawerTab } | null>(() =>
+    readUserDrawerFromSearch(location.search),
+  )
   const [selected, setSelected] = useState<Selection>()
-  const [initialHandled, setInitialHandled] = useState(false)
   const [importing, setImporting] = useState(false)
   const [creating, setCreating] = useState(false)
   const { data, error, loading, reload } = useLoad(() =>
@@ -40,15 +89,43 @@ export function Users() {
     ]),
   )
   const [users, roles, me] = data ?? [[], [], undefined]
+
   useEffect(() => {
-    if (initialHandled || !data) return
-    setInitialHandled(true)
+    const onPop = () => {
+      setDrawerState(readUserDrawerFromSearch(location.search))
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  function openUserDrawer(userId: string, tab: DrawerTab = 'profile') {
     const params = new URLSearchParams(location.search)
-    const userId = params.get('user')
-    if (!userId) return
-    const match = users.find((user) => user.id === userId)
-    if (match) setSelected({ user: match, mode: params.get('view') === 'sessions' ? 'sessions' : 'profile' })
-  }, [data, initialHandled, users])
+    params.set('user', userId)
+    params.set('tab', tab)
+    params.delete('view')
+    history.pushState(null, '', `${location.pathname}?${params.toString()}`)
+    setDrawerState({ userId, tab })
+  }
+
+  function switchDrawerTab(tab: DrawerTab) {
+    if (!drawerState) return
+    const params = new URLSearchParams(location.search)
+    params.set('user', drawerState.userId)
+    params.set('tab', tab)
+    params.delete('view')
+    history.replaceState(null, '', `${location.pathname}?${params.toString()}`)
+    setDrawerState({ userId: drawerState.userId, tab })
+  }
+
+  function closeDrawer() {
+    const params = new URLSearchParams(location.search)
+    params.delete('user')
+    params.delete('tab')
+    params.delete('view')
+    history.replaceState(null, '', `${location.pathname}${params.size ? `?${params.toString()}` : ''}`)
+    setDrawerState(null)
+  }
+
   const roleNames = new Map(roles.map((role) => [role.id, role.name]))
   const filter = query.trim().toLowerCase()
   const visible = users.filter((user) => {
@@ -159,8 +236,8 @@ export function Users() {
                       <tr key={user.id}>
                         <td>
                           <button
-                            className="link"
-                            onClick={() => setSelected({ user, mode: 'profile' })}
+                            className="link text-left"
+                            onClick={() => openUserDrawer(user.id, 'profile')}
                           >
                             {user.email}
                           </button>
@@ -203,14 +280,14 @@ export function Users() {
                             <Button
                               variant="outline"
                               size="sm"
-                              onClick={() => setSelected({ user, mode: 'profile' })}
+                              onClick={() => openUserDrawer(user.id, 'profile')}
                             >
-                              Edit
+                              Inspect
                             </Button>
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => setSelected({ user, mode: 'sessions' })}
+                              onClick={() => openUserDrawer(user.id, 'security')}
                             >
                               <Monitor size={15} /> Sessions
                             </Button>
@@ -253,10 +330,24 @@ export function Users() {
           )}
         </Card>
       )}
+      {drawerState && (
+        <UserIdentityDrawer
+          userId={drawerState.userId}
+          tab={drawerState.tab}
+          roles={roles}
+          currentAdminId={me?.id}
+          onTabChange={switchDrawerTab}
+          onClose={closeDrawer}
+          onOpenOrgConsole={(orgId, section = 'overview') => {
+            closeDrawer()
+            onOpenOrgConsole?.(orgId, section)
+          }}
+          onMutated={reload}
+          onRequestDangerAction={(user, mode) => setSelected({ user, mode })}
+        />
+      )}
       {selected &&
-        (selected.mode === 'sessions' ? (
-          <Sessions user={selected.user} self={selected.user.id === me?.id} close={close} />
-        ) : selected.mode === 'resetMfa' || selected.mode === 'delete' ? (
+        (selected.mode === 'resetMfa' || selected.mode === 'delete' ? (
           <UserDangerAction
             user={selected.user}
             mode={selected.mode}
@@ -264,11 +355,8 @@ export function Users() {
             reload={reload}
           />
         ) : (
-          <UserEditor
+          <UserBanDialog
             user={selected.user}
-            roles={roles}
-            profile={selected.mode === 'profile'}
-            self={selected.user.id === me?.id}
             close={close}
             reload={reload}
           />
@@ -411,28 +499,19 @@ function metadata(text: string, label: string): User['publicMetadata'] {
   return value
 }
 
-function UserEditor({
+function UserBanDialog({
   user,
-  roles,
-  profile,
-  self,
   close,
   reload,
 }: {
   user: User
-  roles: Role[]
-  profile: boolean
-  self: boolean
   close: () => void
   reload: () => void
 }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [roleIds, setRoleIds] = useState(user.roleIds)
   const ban = user.status === 'active'
-  const title = profile ? 'Edit user' : ban ? 'Ban user' : 'Unban user'
-  const publicText = JSON.stringify(user.publicMetadata, null, 2)
-  const privateText = JSON.stringify(user.privateMetadata, null, 2)
+  const title = ban ? 'Ban user' : 'Unban user'
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -440,23 +519,13 @@ function UserEditor({
     setError('')
     setSaving(true)
     try {
-      const body: Patch = {}
-      if (profile) {
-        const publicInput = String(fields.get('publicMetadata'))
-        const privateInput = String(fields.get('privateMetadata'))
-        if (publicInput !== publicText) body.publicMetadata = metadata(publicInput, 'Public metadata')
-        if (privateInput !== privateText)
-          body.privateMetadata = metadata(privateInput, 'Private metadata')
-        if (user.roleIds.length !== roleIds.length || roleIds.some((id) => !user.roleIds.includes(id)))
-          body.roleIds = roleIds
-      } else {
-        body.banned = ban
-        if (ban) body.reason = String(fields.get('reason')).trim()
+      const body: Patch = { banned: ban }
+      if (ban) {
+        const reason = String(fields.get('reason') ?? '').trim()
+        if (reason) body.reason = reason
       }
-      if (Object.keys(body).length) {
-        await unwrap(api.PATCH('/api/v1/admin/users/{id}', { params: { path: { id: user.id } }, body }))
-        reload()
-      }
+      await unwrap(api.PATCH('/api/v1/admin/users/{id}', { params: { path: { id: user.id } }, body }))
+      reload()
       close()
     } catch (err) {
       setError((err as Error).message)
@@ -476,57 +545,7 @@ function UserEditor({
     >
       <form onSubmit={save}>
         <fieldset className="stack min-w-0" disabled={saving}>
-          {profile ? (
-            <>
-              <div className="muted break-all">User ID: {user.id}</div>
-              <a className="link text-xs" href={`${tenantBase}/audit-logs?actor_id=${encodeURIComponent(user.id)}`}>
-                View authentication history
-              </a>
-              <fieldset className="grid gap-2">
-                <legend className="mb-2 font-medium">Tenant roles</legend>
-                {roles.map((role) => (
-                  <label className="flex items-center gap-2" key={role.id}>
-                    <input
-                      type="checkbox"
-                      className="size-4 accent-primary"
-                      checked={roleIds.includes(role.id)}
-                      disabled={
-                        self &&
-                        user.roleIds.includes(role.id) &&
-                        role.permissions.includes('klock.admin')
-                      }
-                      onChange={(event) =>
-                        setRoleIds(
-                          event.target.checked
-                            ? [...roleIds, role.id]
-                            : roleIds.filter((id) => id !== role.id),
-                        )
-                      }
-                    />
-                    {role.name}
-                  </label>
-                ))}
-              </fieldset>
-              <Field label="Public metadata" hint="JSON object visible to the user.">
-                <Textarea
-                  name="publicMetadata"
-                  className="font-mono"
-                  rows={5}
-                  spellCheck={false}
-                  defaultValue={publicText}
-                />
-              </Field>
-              <Field label="Private metadata" hint="JSON object for administrators only.">
-                <Textarea
-                  name="privateMetadata"
-                  className="font-mono"
-                  rows={5}
-                  spellCheck={false}
-                  defaultValue={privateText}
-                />
-              </Field>
-            </>
-          ) : ban ? (
+          {ban ? (
             <>
               <p>
                 All active sessions will be revoked. This user will not be able to sign in until
@@ -544,8 +563,8 @@ function UserEditor({
             <Button type="button" variant="outline" onClick={close}>
               Cancel
             </Button>
-            <Button type="submit" variant={!profile && ban ? 'destructive' : 'default'}>
-              {saving ? 'Saving…' : profile ? 'Save changes' : title}
+            <Button type="submit" variant={ban ? 'destructive' : 'default'}>
+              {saving ? 'Saving…' : title}
             </Button>
           </div>
         </fieldset>
@@ -554,77 +573,632 @@ function UserEditor({
   )
 }
 
-function Sessions({ user, self, close }: { user: User; self: boolean; close: () => void }) {
-  const { data, loading, error, reload } = useLoad(() =>
-    unwrap(api.GET('/api/v1/admin/users/{id}/sessions', { params: { path: { id: user.id } } })),
-  )
-  const [pending, setPending] = useState('')
-  const [failure, setFailure] = useState('')
-  async function revoke(id: string) {
+function UserIdentityDrawer({
+  userId,
+  tab,
+  roles,
+  currentAdminId,
+  onTabChange,
+  onClose,
+  onOpenOrgConsole,
+  onMutated,
+  onRequestDangerAction,
+}: {
+  userId: string
+  tab: DrawerTab
+  roles: Role[]
+  currentAdminId?: string
+  onTabChange: (tab: DrawerTab) => void
+  onClose: () => void
+  onOpenOrgConsole: (orgId: string, section?: OrgSection) => void
+  onMutated: () => void
+  onRequestDangerAction: (user: User, mode: 'status' | 'resetMfa' | 'delete') => void
+}) {
+  const [detail, setDetail] = useState<UserDetail>()
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [detailTick, setDetailTick] = useState(0)
+  const [copiedId, setCopiedId] = useState(false)
+
+  // Profile form state
+  const [roleIds, setRoleIds] = useState<string[]>([])
+  const [publicMeta, setPublicMeta] = useState('{}')
+  const [privateMeta, setPrivateMeta] = useState('{}')
+  const [savingProfile, setSavingProfile] = useState(false)
+  const [profileError, setProfileError] = useState('')
+  const [profileSaved, setProfileSaved] = useState(false)
+
+  // Security action states
+  const [unlocking, setUnlocking] = useState(false)
+  const [unlockFeedback, setUnlockFeedback] = useState('')
+  const [resettingMfa, setResettingMfa] = useState(false)
+  const [revokingSessionId, setRevokingSessionId] = useState('')
+  const [securityError, setSecurityError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+    setError('')
+    unwrap(api.GET('/api/v1/admin/users/{id}/details', { params: { path: { id: userId } } }))
+      .then((res) => {
+        if (!active) return
+        setDetail(res)
+        setRoleIds(res.user.roleIds)
+        setPublicMeta(JSON.stringify(res.user.publicMetadata ?? {}, null, 2))
+        setPrivateMeta(JSON.stringify(res.user.privateMetadata ?? {}, null, 2))
+        setProfileSaved(false)
+        setProfileError('')
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to load user details.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [userId, detailTick])
+
+  const reloadDetail = () => setDetailTick((t) => t + 1)
+  const user = detail?.user
+  const self = user?.id === currentAdminId
+
+  async function copyUserId() {
+    if (!user) return
+    try {
+      await navigator.clipboard.writeText(user.id)
+      setCopiedId(true)
+      setTimeout(() => setCopiedId(false), 2000)
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!user) return
+    setProfileError('')
+    setProfileSaved(false)
+    setSavingProfile(true)
+    try {
+      const body: Patch = {}
+      const origPublic = JSON.stringify(user.publicMetadata ?? {}, null, 2)
+      const origPrivate = JSON.stringify(user.privateMetadata ?? {}, null, 2)
+      if (publicMeta !== origPublic) body.publicMetadata = metadata(publicMeta, 'Public metadata')
+      if (privateMeta !== origPrivate) body.privateMetadata = metadata(privateMeta, 'Private metadata')
+      if (user.roleIds.length !== roleIds.length || roleIds.some((id) => !user.roleIds.includes(id))) {
+        body.roleIds = roleIds
+      }
+      if (Object.keys(body).length > 0) {
+        await unwrap(api.PATCH('/api/v1/admin/users/{id}', { params: { path: { id: user.id } }, body }))
+        onMutated()
+        reloadDetail()
+      }
+      setProfileSaved(true)
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Unable to save changes.')
+    } finally {
+      setSavingProfile(false)
+    }
+  }
+
+  async function unlockAccount() {
+    if (!user) return
+    setUnlocking(true)
+    setSecurityError('')
+    setUnlockFeedback('')
+    try {
+      await unwrap(api.POST('/api/v1/admin/users/{id}/unlock', { params: { path: { id: user.id } } }))
+      setUnlockFeedback('Account lockout cleared.')
+      onMutated()
+      reloadDetail()
+    } catch (err) {
+      setSecurityError(err instanceof Error ? err.message : 'Unable to unlock account.')
+    } finally {
+      setUnlocking(false)
+    }
+  }
+
+  async function resetMfa() {
+    if (!user) return
+    if (!window.confirm(`Remove all enrolled TOTP, Email OTP, and backup MFA factors for ${user.email}?`)) {
+      return
+    }
+    setResettingMfa(true)
+    setSecurityError('')
+    try {
+      await unwrap(api.POST('/api/v1/admin/users/{id}/mfa/reset', { params: { path: { id: user.id } } }))
+      onMutated()
+      reloadDetail()
+    } catch (err) {
+      setSecurityError(err instanceof Error ? err.message : 'Unable to reset MFA.')
+    } finally {
+      setResettingMfa(false)
+    }
+  }
+
+  async function revokeSession(sessionId: string) {
+    if (!user) return
     if (
       !window.confirm(
         self
           ? 'Revoke this session? You may be signed out of this browser.'
           : `Revoke this session for ${user.email}?`,
       )
-    )
+    ) {
       return
-    setPending(id)
-    setFailure('')
+    }
+    setRevokingSessionId(sessionId)
+    setSecurityError('')
     try {
-      await unwrap(api.DELETE('/api/v1/admin/sessions/{id}', { params: { path: { id } } }))
-      reload()
+      await unwrap(api.DELETE('/api/v1/admin/sessions/{id}', { params: { path: { id: sessionId } } }))
+      reloadDetail()
     } catch (err) {
-      setFailure((err as Error).message)
+      setSecurityError(err instanceof Error ? err.message : 'Unable to revoke session.')
     } finally {
-      setPending('')
+      setRevokingSessionId('')
     }
   }
+
   return (
-    <Dialog
-      open
-      title="Active sessions"
-      description={user.email}
-      onOpenChange={(open) => {
-        if (!open) close()
-      }}
-    >
-      {loading && <Loading />}
-      {error && (
-        <Alert>
-          {error}{' '}
-          <button className="link" onClick={reload}>
-            Retry
-          </button>
-        </Alert>
-      )}
-      <a className="link text-xs" href={`${tenantBase}/audit-logs?actor_id=${encodeURIComponent(user.id)}`}>
-        View authentication history
-      </a>
-      {failure && <Alert>{failure}</Alert>}
-      {data?.length === 0 && <Empty title="No active sessions" />}
-      {data?.map((session) => (
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-3"
-          key={session.id}
+    <Drawer.Root open onOpenChange={(open) => { if (!open) onClose() }}>
+      <Drawer.Portal>
+        <Drawer.Overlay className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[1px]" />
+        <Drawer.Content
+          aria-describedby={undefined}
+          className="fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col border-l bg-card shadow-xl"
         >
-          <div className="min-w-0">
-            <div>
-              {new Date(session.createdAt).toLocaleString()} · {session.amr.join(', ')}
+          <div className="shrink-0 border-b bg-card px-5 pt-4 pb-0">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <Drawer.Title className="truncate text-lg font-semibold">
+                  {user ? user.email : 'User details'}
+                </Drawer.Title>
+                {user && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <Badge variant={user.status === 'active' ? 'success' : 'destructive'}>
+                      {user.status}
+                    </Badge>
+                    <Badge variant={user.emailVerified ? 'success' : 'secondary'}>
+                      {user.emailVerified ? 'Email verified' : 'Unverified'}
+                    </Badge>
+                    {detail?.lockedOut && (
+                      <Badge variant="destructive">
+                        <Lock size={11} /> Locked out
+                      </Badge>
+                    )}
+                    <Badge variant={user.mfaEnrolled ? 'success' : 'secondary'}>
+                      {user.mfaEnrolled
+                        ? `MFA: ${user.mfaMethods?.join(', ') || 'Enrolled'}`
+                        : 'No MFA'}
+                    </Badge>
+                  </div>
+                )}
+              </div>
+              <Drawer.Close asChild>
+                <Button size="icon" variant="ghost" aria-label="Close user details">
+                  <X size={18} />
+                </Button>
+              </Drawer.Close>
             </div>
-            <p className="muted break-all font-mono">{session.id}</p>
+            <div className="mt-4 flex gap-1 overflow-x-auto" role="tablist" aria-label="User details sections">
+              {DRAWER_TABS.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === item.key}
+                  onClick={() => onTabChange(item.key)}
+                  className={
+                    tab === item.key
+                      ? 'border-b-2 border-primary px-3 py-2 text-xs font-semibold whitespace-nowrap text-brand'
+                      : 'border-b-2 border-transparent px-3 py-2 text-xs font-medium whitespace-nowrap text-muted-foreground hover:text-foreground'
+                  }
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <Button
-            size="sm"
-            variant="destructive"
-            disabled={!!pending || loading}
-            onClick={() => revoke(session.id)}
-          >
-            {pending === session.id ? 'Revoking…' : 'Revoke'}
-          </Button>
-        </div>
-      ))}
-    </Dialog>
+
+          <div className="flex-1 overflow-y-auto p-5 text-sm">
+            {loading && !detail && <Loading />}
+            {error && (
+              <Alert>
+                {error}{' '}
+                <button type="button" className="link" onClick={reloadDetail}>
+                  Retry
+                </button>
+              </Alert>
+            )}
+            {detail && user && (
+              <>
+                {tab === 'profile' && (
+                  <div className="stack">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-muted-foreground">User ID</p>
+                        <code className="block truncate font-mono text-xs">{user.id}</code>
+                      </div>
+                      <Button type="button" variant="outline" size="sm" onClick={copyUserId}>
+                        {copiedId ? <Check size={14} /> : <Copy size={14} />}
+                        {copiedId ? 'Copied' : 'Copy ID'}
+                      </Button>
+                    </div>
+
+                    <dl className="grid grid-cols-2 gap-3 rounded-lg border p-3 text-xs sm:grid-cols-3">
+                      <div>
+                        <dt className="text-muted-foreground">Joined</dt>
+                        <dd className="mt-0.5 font-medium">{new Date(user.createdAt).toLocaleString()}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted-foreground">Last sign-in</dt>
+                        <dd className="mt-0.5 font-medium">
+                          {user.lastSignInAt ? new Date(user.lastSignInAt).toLocaleString() : 'Never'}
+                        </dd>
+                      </div>
+                      {user.externalId && (
+                        <div>
+                          <dt className="text-muted-foreground">External ID</dt>
+                          <dd className="mt-0.5 truncate font-mono">{user.externalId}</dd>
+                        </div>
+                      )}
+                    </dl>
+
+                    <form onSubmit={saveProfile} className="stack">
+                      <fieldset className="grid gap-2" disabled={savingProfile}>
+                        <legend className="mb-1 text-sm font-medium">Tenant roles</legend>
+                        {roles.length === 0 ? (
+                          <p className="muted">No roles defined.</p>
+                        ) : (
+                          roles.map((role) => (
+                            <label className="flex items-center gap-2" key={role.id}>
+                              <input
+                                type="checkbox"
+                                className="size-4 accent-primary"
+                                checked={roleIds.includes(role.id)}
+                                disabled={
+                                  self &&
+                                  user.roleIds.includes(role.id) &&
+                                  role.permissions.includes('klock.admin')
+                                }
+                                onChange={(event) =>
+                                  setRoleIds(
+                                    event.target.checked
+                                      ? [...roleIds, role.id]
+                                      : roleIds.filter((id) => id !== role.id),
+                                  )
+                                }
+                              />
+                              <span>{role.name}</span>
+                            </label>
+                          ))
+                        )}
+                      </fieldset>
+
+                      <Field label="Public metadata" hint="JSON object visible to the user.">
+                        <Textarea
+                          className="font-mono text-xs"
+                          rows={4}
+                          spellCheck={false}
+                          value={publicMeta}
+                          onChange={(e) => setPublicMeta(e.target.value)}
+                        />
+                      </Field>
+                      <Field label="Private metadata" hint="JSON object for administrators only.">
+                        <Textarea
+                          className="font-mono text-xs"
+                          rows={4}
+                          spellCheck={false}
+                          value={privateMeta}
+                          onChange={(e) => setPrivateMeta(e.target.value)}
+                        />
+                      </Field>
+
+                      {profileError && <Alert>{profileError}</Alert>}
+                      {profileSaved && (
+                        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-400">
+                          Changes saved.
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        {!self ? (
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => onRequestDangerAction(user, 'status')}
+                            >
+                              {user.status === 'active' ? 'Ban user' : 'Unban user'}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="sm"
+                              onClick={() => onRequestDangerAction(user, 'delete')}
+                            >
+                              <Trash2 size={14} /> Delete
+                            </Button>
+                          </div>
+                        ) : (
+                          <span />
+                        )}
+                        <Button type="submit" disabled={savingProfile}>
+                          {savingProfile ? 'Saving…' : 'Save changes'}
+                        </Button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {tab === 'organizations' && (
+                  <div className="stack">
+                    <div>
+                      <h3 className="mb-2 font-semibold">Tenant roles</h3>
+                      {detail.roles.length === 0 ? (
+                        <p className="muted">No tenant-level roles assigned.</p>
+                      ) : (
+                        <div className="grid gap-2">
+                          {detail.roles.map((role) => (
+                            <div
+                              key={role.id}
+                              className="flex items-start justify-between gap-3 rounded-lg border p-3"
+                            >
+                              <div>
+                                <p className="font-medium">{role.name}</p>
+                                {role.description && <p className="muted text-xs">{role.description}</p>}
+                              </div>
+                              <Badge variant="secondary">{role.permissions.length} perms</Badge>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <h3 className="mb-2 font-semibold">Organization memberships</h3>
+                      {detail.organizations.length === 0 ? (
+                        <Empty
+                          title="No organization memberships"
+                          description="This user does not belong to any customer organizations yet."
+                        />
+                      ) : (
+                        <div className="grid gap-2">
+                          {detail.organizations.map((org) => (
+                            <div
+                              key={`${org.orgId}-${org.roleId}`}
+                              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <Building2 size={15} className="shrink-0 text-muted-foreground" />
+                                  <span className="truncate font-medium">{org.orgName}</span>
+                                  <Badge variant="default">{org.roleName}</Badge>
+                                </div>
+                                <p className="muted mt-0.5 text-xs">
+                                  Slug: <code>{org.orgSlug}</code> · Source: {org.source}
+                                </p>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => onOpenOrgConsole(org.orgSlug || org.orgId, 'overview')}
+                              >
+                                Open Org Console <ExternalLink size={13} />
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {tab === 'security' && (
+                  <div className="stack">
+                    {securityError && <Alert>{securityError}</Alert>}
+                    {unlockFeedback && (
+                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-400">
+                        {unlockFeedback}
+                      </div>
+                    )}
+
+                    <div
+                      className={
+                        detail.lockedOut
+                          ? 'flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3'
+                          : 'flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3'
+                      }
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 font-medium">
+                          {detail.lockedOut ? (
+                            <ShieldAlert size={16} className="text-destructive" />
+                          ) : (
+                            <ShieldCheck size={16} className="text-emerald-600" />
+                          )}
+                          <span>
+                            {detail.lockedOut ? 'Account is currently locked out' : 'Account lockout status: Clear'}
+                          </span>
+                        </div>
+                        <p className="muted mt-0.5 text-xs">
+                          {detail.lockedOut
+                            ? 'Repeated failed sign-in attempts triggered a temporary lockout.'
+                            : 'No active brute-force lockout on this account.'}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={detail.lockedOut ? 'default' : 'outline'}
+                        disabled={unlocking}
+                        onClick={unlockAccount}
+                      >
+                        <Unlock size={14} />
+                        {unlocking ? 'Unlocking…' : 'Unlock Account'}
+                      </Button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+                      <div>
+                        <p className="font-medium">Multi-Factor Authentication (MFA)</p>
+                        <p className="muted mt-0.5 text-xs">
+                          {user.mfaEnrolled
+                            ? `Enrolled methods: ${user.mfaMethods?.join(', ') || 'Enabled'}`
+                            : 'No MFA factors enrolled.'}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={resettingMfa || !user.mfaEnrolled}
+                        onClick={resetMfa}
+                      >
+                        <KeyRound size={14} />
+                        {resettingMfa ? 'Resetting…' : 'Reset MFA'}
+                      </Button>
+                    </div>
+
+                    <div>
+                      <h3 className="mb-2 font-semibold">Linked Identity Providers</h3>
+                      {!detail.identities?.length ? (
+                        <p className="muted text-xs">No federated or social identities linked.</p>
+                      ) : (
+                        <div className="grid gap-2">
+                          {detail.identities.map((identity, idx) => (
+                            <div
+                              key={`${identity.provider}-${identity.providerSub || idx}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-medium">{identity.provider}</p>
+                                {identity.providerSub && (
+                                  <p className="muted truncate font-mono text-xs">{identity.providerSub}</p>
+                                )}
+                              </div>
+                              <span className="muted text-xs">
+                                Linked {new Date(identity.createdAt).toLocaleDateString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <h3 className="mb-2 font-semibold">Passkeys</h3>
+                      {!detail.passkeys.length ? (
+                        <p className="muted text-xs">No passkeys registered.</p>
+                      ) : (
+                        <div className="grid gap-2">
+                          {detail.passkeys.map((pk) => (
+                            <div
+                              key={pk.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
+                            >
+                              <div>
+                                <p className="font-medium">{pk.name || 'Passkey'}</p>
+                                <p className="muted text-xs">
+                                  Added {new Date(pk.createdAt).toLocaleDateString()}
+                                  {pk.lastUsedAt
+                                    ? ` · Last used ${new Date(pk.lastUsedAt).toLocaleDateString()}`
+                                    : ''}
+                                </p>
+                              </div>
+                              <Badge variant="secondary">WebAuthn</Badge>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <h3 className="mb-2 font-semibold">Active Sessions ({detail.sessions.length})</h3>
+                      {!detail.sessions.length ? (
+                        <p className="muted text-xs">No active sessions.</p>
+                      ) : (
+                        <div className="divide-y rounded-lg border">
+                          {detail.sessions.map((session) => (
+                            <div
+                              key={session.id}
+                              className="flex flex-wrap items-center justify-between gap-3 p-3"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium">
+                                  {new Date(session.createdAt).toLocaleString()} ·{' '}
+                                  {session.amr.join(', ') || 'session'}
+                                </div>
+                                <p className="muted break-all font-mono text-xs">{session.id}</p>
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                disabled={!!revokingSessionId}
+                                onClick={() => revokeSession(session.id)}
+                              >
+                                {revokingSessionId === session.id ? 'Revoking…' : 'Revoke'}
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {tab === 'activity' && (
+                  <div className="stack">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-semibold">Recent Activity</h3>
+                      <a
+                        className="link inline-flex items-center gap-1 text-xs"
+                        href={`${consoleBase}/audit-logs?search=${encodeURIComponent(user.email)}`}
+                      >
+                        <History size={13} /> View authentication history
+                      </a>
+                    </div>
+                    {!detail.activity.length ? (
+                      <Empty
+                        title="No recent activity"
+                        description="Authentication and directory events for this user will appear here."
+                      />
+                    ) : (
+                      <div className="divide-y rounded-lg border">
+                        {detail.activity.map((entry) => (
+                          <div key={entry.id} className="p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <code className="font-mono text-xs font-medium">{entry.action}</code>
+                              <Badge
+                                variant={['success', 'ok'].includes(entry.outcome) ? 'success' : 'destructive'}
+                              >
+                                {entry.outcome}
+                              </Badge>
+                            </div>
+                            {entry.failureReason && (
+                              <p className="mt-1 text-xs text-destructive">{entry.failureReason}</p>
+                            )}
+                            <p className="muted mt-1 text-xs">
+                              {new Date(entry.createdAt).toLocaleString()}
+                              {entry.ipAddress ? ` · ${entry.ipAddress}` : ''}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </Drawer.Content>
+      </Drawer.Portal>
+    </Drawer.Root>
   )
 }
 
