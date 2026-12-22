@@ -1,19 +1,23 @@
 import { useState } from 'react'
 import {
   AppWindow,
+  ArrowRight,
   ArrowUpRight,
   Building2,
   Check,
   CheckCircle2,
   Circle,
   Copy,
+  ExternalLink,
   Fingerprint,
   KeyRound,
   ShieldCheck,
+  Sparkles,
   Users as UsersIcon,
   Webhook,
+  X,
 } from 'lucide-react'
-import { api, tenantBase, tenantSlug, unwrap, useLoad } from '../api/client'
+import { api, consoleBase, tenantBase, tenantSlug, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import { Alert, Badge, Button, Card, Loading, cn } from '../components/ui'
 
@@ -21,6 +25,27 @@ type Config = components['schemas']['SystemConfig']
 type Session = components['schemas']['CurrentSession']
 type Tenant = components['schemas']['TenantInfo']
 type SnippetKey = 'go' | 'react' | 'python' | 'native'
+type SetupIntent = 'workforce' | 'b2b'
+
+const INTENT_STORAGE_KEY = 'klock.quickSetup.intent'
+const DISMISSED_STORAGE_KEY = 'klock.quickSetup.dismissed'
+
+function readStoredIntent(): SetupIntent {
+  try {
+    const raw = localStorage.getItem(INTENT_STORAGE_KEY)
+    return raw === 'workforce' || raw === 'b2b' ? raw : 'b2b'
+  } catch {
+    return 'b2b'
+  }
+}
+
+function readStoredDismissed(): boolean {
+  try {
+    return localStorage.getItem(DISMISSED_STORAGE_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
 
 const snippetTabs: { key: SnippetKey; label: string; filename: string }[] = [
   { key: 'go', label: 'Go', filename: 'main.go' },
@@ -106,25 +131,131 @@ export function Overview({
       unwrap(api.GET('/api/v1/admin/webhooks')),
       unwrap(api.GET('/api/v1/admin/audit-logs', { params: { query: { limit: 6 } } })),
       unwrap(api.GET('/api/v1/admin/security')),
+      unwrap(api.GET('/api/v1/admin/saml-apps')).catch(() => ({ apps: [] })),
+      unwrap(api.GET('/api/v1/admin/scim/tokens')).catch(() => []),
     ]),
   )
   const [snippet, setSnippet] = useState<SnippetKey>('go')
+  const [setupIntent, setSetupIntent] = useState<SetupIntent>(readStoredIntent)
+  const [quickSetupDismissed, setQuickSetupDismissed] = useState<boolean>(readStoredDismissed)
   const tenant = choices.find((choice) => choice.slug === tenantSlug)
   const issuer = tenant?.issuerUrl || location.origin + tenantBase
+  const normalizedIssuer = issuer.replace(/\/+$/, '')
+  const discoveryUrl = `${normalizedIssuer}/.well-known/openid-configuration`
   const tenantId = tenant?.id || '—'
   const tenantName = tenant?.name || config.defaultTenant || tenantSlug
   const tenantStatus = tenant?.status || 'active'
 
-  const [users, organizations, clients, keys, brokers, webhooks, audit, security] = data ?? [
-    [],
-    [],
-    [],
-    [],
-    [],
-    [],
-    { items: [] },
-    undefined,
-  ]
+  function selectIntent(next: SetupIntent) {
+    setSetupIntent(next)
+    try {
+      localStorage.setItem(INTENT_STORAGE_KEY, next)
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }
+
+  function setDismissed(next: boolean) {
+    setQuickSetupDismissed(next)
+    try {
+      if (next) localStorage.setItem(DISMISSED_STORAGE_KEY, 'true')
+      else localStorage.removeItem(DISMISSED_STORAGE_KEY)
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }
+
+  const [users, organizations, clients, keys, brokers, webhooks, audit, security, samlAppsRes, scimTokens] =
+    data ?? [[], [], [], [], [], [], { items: [] }, undefined, { apps: [] }, []]
+  const samlAppsCount = samlAppsRes.apps.length
+  const totalAppsCount = clients.length + samlAppsCount
+  const activeScimTokens = scimTokens.filter((token) => !token.revokedAt).length
+  const enterpriseBrokers = brokers.filter(
+    (broker) => broker.enabled !== false && (broker.protocol === 'saml' || broker.protocol === 'oidc'),
+  ).length
+  const mfaEnforced = Boolean(security?.mfaPolicy && security.mfaPolicy !== 'optional')
+
+  const quickSetupSteps: {
+    id: string
+    title: string
+    detail: string
+    done: boolean
+    actionLabel: string
+    target: string
+  }[] =
+    setupIntent === 'workforce'
+      ? [
+          {
+            id: 'workforce-app',
+            title: 'Add a workforce application',
+            detail:
+              totalAppsCount > 0
+                ? `${clients.length} OIDC · ${samlAppsCount} SAML app${samlAppsCount === 1 ? '' : 's'} configured`
+                : 'Register an OIDC or SAML 2.0 app for employee single sign-on.',
+            done: totalAppsCount > 0,
+            actionLabel: totalAppsCount > 0 ? 'Manage apps' : 'Add app',
+            target: 'applications',
+          },
+          {
+            id: 'workforce-directory',
+            title: 'Sync directory (SCIM) or invite users',
+            detail:
+              activeScimTokens > 0
+                ? `${activeScimTokens} active SCIM token${activeScimTokens === 1 ? '' : 's'} · ${users.length} users`
+                : users.length > 1
+                  ? `${users.length} users in directory`
+                  : 'Automate provisioning with SCIM 2.0 or add team accounts.',
+            done: activeScimTokens > 0 || users.length > 1,
+            actionLabel: activeScimTokens > 0 ? 'Review SCIM' : 'Set up SCIM',
+            target: 'scim',
+          },
+          {
+            id: 'workforce-mfa',
+            title: 'Enforce MFA & security policies',
+            detail: mfaEnforced
+              ? `MFA policy: ${mfaPolicyLabel(security?.mfaPolicy)}`
+              : 'Require MFA for sign-ins and harden session security.',
+            done: mfaEnforced,
+            actionLabel: mfaEnforced ? 'Review policy' : 'Configure MFA',
+            target: 'security',
+          },
+        ]
+      : [
+          {
+            id: 'b2b-client',
+            title: 'Register your SaaS OIDC client',
+            detail:
+              clients.length > 0
+                ? `${clients.length} OIDC client${clients.length === 1 ? '' : 's'} registered`
+                : 'Create an OIDC client for your web, SPA, or mobile app.',
+            done: clients.length > 0,
+            actionLabel: clients.length > 0 ? 'Manage clients' : 'Create client',
+            target: 'applications',
+          },
+          {
+            id: 'b2b-orgs',
+            title: 'Create a customer organization',
+            detail:
+              organizations.length > 0
+                ? `${organizations.length} organization${organizations.length === 1 ? '' : 's'} active`
+                : 'Isolate B2B customer members, invitations, and org roles.',
+            done: organizations.length > 0,
+            actionLabel: organizations.length > 0 ? 'Manage orgs' : 'Create org',
+            target: 'organizations',
+          },
+          {
+            id: 'b2b-sso',
+            title: 'Connect enterprise SSO & routing',
+            detail:
+              enterpriseBrokers > 0
+                ? `${enterpriseBrokers} enterprise SSO provider${enterpriseBrokers === 1 ? '' : 's'} active`
+                : 'Verify customer email domains and route to SAML or OIDC.',
+            done: enterpriseBrokers > 0,
+            actionLabel: enterpriseBrokers > 0 ? 'Review SSO' : 'Add SSO',
+            target: 'identity-providers',
+          },
+        ]
+  const quickSetupDoneCount = quickSetupSteps.filter((step) => step.done).length
 
   const snippets: Record<SnippetKey, string> = {
     go: `package main
@@ -228,12 +359,29 @@ export function App() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2 md:flex-col">
-            <Button type="button" onClick={() => navigate('clients')}>
+            <Button type="button" onClick={() => navigate('applications')}>
               Register OAuth client <ArrowUpRight />
             </Button>
+            {quickSetupDismissed && (
+              <Button type="button" variant="outline" asChild>
+                <a
+                  href={discoveryUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={`Open tenant OIDC discovery at ${discoveryUrl}`}
+                >
+                  Try Hosted Sign-In <ExternalLink />
+                </a>
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={() => navigate('users')}>
               Manage users
             </Button>
+            {quickSetupDismissed && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => setDismissed(false)}>
+                <Sparkles size={14} /> Show Quick Setup
+              </Button>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t bg-muted/30 px-5 py-3 text-xs">
@@ -247,6 +395,114 @@ export function App() {
           {me.orgId && <Badge variant="secondary">Organization {me.orgId.slice(0, 8)}</Badge>}
         </div>
       </Card>
+
+      {!quickSetupDismissed && (
+        <Card className="stack gap-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="flex items-center gap-2 font-semibold">
+                <Sparkles size={16} className="text-brand" /> Quick Setup
+              </h2>
+              <Badge variant={quickSetupDoneCount === quickSetupSteps.length ? 'success' : 'secondary'}>
+                {quickSetupDoneCount}/{quickSetupSteps.length} complete
+              </Badge>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="inline-flex rounded-lg border bg-muted/40 p-0.5"
+                role="group"
+                aria-label="Deployment intent"
+              >
+                <button
+                  type="button"
+                  aria-pressed={setupIntent === 'workforce'}
+                  onClick={() => selectIntent('workforce')}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                    setupIntent === 'workforce'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  Workforce IdP
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={setupIntent === 'b2b'}
+                  onClick={() => selectIntent('b2b')}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                    setupIntent === 'b2b'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  B2B SaaS
+                </button>
+              </div>
+              <Button type="button" size="sm" variant="outline" asChild>
+                <a
+                  href={discoveryUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={`Open tenant OIDC discovery at ${discoveryUrl}`}
+                >
+                  Try Hosted Sign-In <ExternalLink size={13} />
+                </a>
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label="Dismiss Quick Setup"
+                title="Dismiss Quick Setup"
+                onClick={() => setDismissed(true)}
+              >
+                <X size={15} />
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-3">
+            {quickSetupSteps.map((step, index) => (
+              <div
+                key={step.id}
+                className={cn(
+                  'flex flex-col justify-between gap-3 rounded-lg border p-3.5',
+                  step.done ? 'border-emerald-500/30 bg-emerald-500/5' : 'bg-card',
+                )}
+              >
+                <div className="flex items-start gap-2.5">
+                  {step.done ? (
+                    <CheckCircle2
+                      size={16}
+                      className="mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                    />
+                  ) : (
+                    <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border text-[10px] font-semibold text-muted-foreground">
+                      {index + 1}
+                    </span>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">{step.title}</p>
+                    <p className="muted mt-0.5 text-xs">{step.detail}</p>
+                  </div>
+                </div>
+                <div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={step.done ? 'ghost' : 'outline'}
+                    onClick={() => navigate(step.target)}
+                  >
+                    {step.actionLabel} <ArrowRight size={13} />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <StatCard
@@ -268,14 +524,14 @@ export function App() {
           value={clients.length}
           hint="OAuth 2.1 and OpenID Connect apps"
           icon={AppWindow}
-          onClick={() => navigate('clients')}
+          onClick={() => navigate('applications')}
         />
         <StatCard
           label="Identity providers"
           value={brokers.length}
           hint="Social, OIDC and SAML brokers"
           icon={Fingerprint}
-          onClick={() => navigate('brokers')}
+          onClick={() => navigate('identity-providers')}
         />
         <StatCard
           label="Webhook endpoints"
@@ -334,10 +590,10 @@ export function App() {
             </pre>
           </div>
           <div className="flex flex-wrap gap-3 text-xs">
-            <button type="button" className="link" onClick={() => navigate('clients')}>
+            <button type="button" className="link" onClick={() => navigate('applications')}>
               Create an OAuth client
             </button>
-            <button type="button" className="link" onClick={() => navigate('brokers')}>
+            <button type="button" className="link" onClick={() => navigate('identity-providers')}>
               Add an identity provider
             </button>
             <button type="button" className="link" onClick={() => navigate('webhooks')}>
@@ -393,7 +649,7 @@ export function App() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="mr-auto font-semibold">Recent audit events</h2>
               <button type="button" className="link text-xs" onClick={() => navigate('analytics')}>Analytics</button>
-              <button type="button" className="link text-xs" onClick={() => navigate('security-alerts')}>Unresolved alerts</button>
+              <button type="button" className="link text-xs" onClick={() => navigate('alerts')}>Unresolved alerts</button>
               <button type="button" className="link text-xs" onClick={() => navigate('audit-logs')}>
                 View all
               </button>
@@ -406,7 +662,7 @@ export function App() {
                   <li key={event.id} className="py-2 first:pt-0 last:pb-0">
                     <a
                       className="flex items-start justify-between gap-3 rounded-md transition-colors hover:text-primary"
-                      href={`${tenantBase}/audit-logs?event=${encodeURIComponent(event.id)}`}
+                      href={`${consoleBase}/audit-logs?event=${encodeURIComponent(event.id)}`}
                     >
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium">{event.action}</p>

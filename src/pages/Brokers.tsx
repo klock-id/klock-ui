@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { Check, Copy, Download, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react'
-import { api, tenantBase, unwrap, useLoad } from '../api/client'
+import { api, consoleBase, tenantBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
+import { EmailRoutingTester } from '../components/EmailRoutingTester'
 import {
   Alert,
   Badge,
@@ -327,6 +328,9 @@ export function Brokers() {
 
   return (
     <div className="stack">
+      <EmailRoutingTester
+        defaultDomain={data?.find((broker) => broker.emailDomains?.length)?.emailDomains?.[0]}
+      />
       <div className="toolbar">
         <h2 className="font-semibold">Identity providers</h2>
         <Button onClick={() => open({ kind: 'save' })} disabled={loading || !!error}>
@@ -405,11 +409,11 @@ export function Brokers() {
                       <div className="flex items-center gap-1">
                         <a
                           className="link text-xs"
-                          href={`${tenantBase}/audit-logs?provider=${encodeURIComponent(broker.slug)}`}
+                          href={`${consoleBase}/audit-logs?provider=${encodeURIComponent(broker.slug)}`}
                         >
                           Activity
                         </a>
-                        <a className="link px-2 text-xs" href={`${tenantBase}/analytics?provider=${encodeURIComponent(broker.slug)}`}>
+                        <a className="link px-2 text-xs" href={`${consoleBase}/analytics?provider=${encodeURIComponent(broker.slug)}`}>
                           Analytics
                         </a>
                         <Button

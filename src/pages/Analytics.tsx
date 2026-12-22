@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, tenantBase, unwrap } from '../api/client'
+import { api, consoleBase, unwrap } from '../api/client'
 import type { components, operations } from '../api/schema'
 import { localDateTime, rate } from '../lib/monitoring'
 import { Alert, Badge, Button, Card, Empty, Input, Loading, Select } from '../components/ui'
@@ -38,7 +38,7 @@ function persist(
   if (organizationId) q.set('organization_id', organizationId)
   if (applicationId) q.set('application_id', applicationId)
   if (provider) q.set('provider', provider)
-  history.replaceState(null, '', `${tenantBase}/analytics?${q.toString()}`)
+  history.replaceState(null, '', `${consoleBase}/analytics?${q.toString()}`)
 }
 
 function deltaText(value: number | undefined, baseline: number | undefined) {
@@ -143,7 +143,7 @@ export function Analytics() {
     if (organizationId) q.set('organization_id', organizationId)
     if (provider) q.set('provider', provider)
     if (action) q.set('action', action)
-    return `${tenantBase}/audit-logs?${q}`
+    return `${consoleBase}/audit-logs?${q}`
   }
 
   return (

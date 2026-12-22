@@ -6,7 +6,7 @@ import { tenantClient } from '../api/tenant'
 import { Alert, Button, Field, Input } from '../components/ui'
 
 const setup = tenantClient({ origin: location.origin, pathname: '/t/default/' }).api as unknown as Client<paths>
-const signIn = '/t/default/users'
+const signIn = '/dashboard/default/users'
 
 export async function setupRequired() {
   try {
