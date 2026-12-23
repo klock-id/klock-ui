@@ -142,13 +142,14 @@ function ApplicationIcon({ app, large }: { app: MyApp; large?: boolean }) {
         large ? 'rounded-2xl text-lg' : 'rounded-xl text-sm',
         showLogo
           ? large
-            ? 'h-14 max-w-36 bg-transparent'
+            ? 'h-12 w-16 bg-transparent'
             : 'size-11 border bg-card p-1'
           : large
             ? 'size-14'
             : 'size-11',
         !showLogo && toneFor(app.id, app.name),
-        needsLight && 'dark:bg-slate-100/90 dark:px-3 dark:py-1.5',
+        needsLight && 'dark:bg-slate-100/90',
+        needsLight && large && 'dark:h-[60px] dark:w-[76px] dark:px-2.5 dark:py-1.5',
       )}
       aria-hidden="true"
     >
@@ -157,7 +158,7 @@ function ApplicationIcon({ app, large }: { app: MyApp; large?: boolean }) {
           ref={imgRef}
           src={safeUrl}
           alt=""
-          className={cn('object-contain', large ? 'max-h-14 max-w-32' : 'size-full')}
+          className="size-full object-contain"
           onLoad={analyzeContrast}
           onError={() => setFailed(true)}
         />
