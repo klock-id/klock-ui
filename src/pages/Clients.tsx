@@ -365,8 +365,18 @@ const APP_LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'
 const CANONICAL_LOGO = /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/
 
 function safeLogo(value: string | undefined) {
-  const logo = String(value ?? '')
-  return logo.length <= 132000 && CANONICAL_LOGO.test(logo) ? logo : ''
+  const logo = String(value ?? '').trim()
+  if (!logo) return ''
+  if (logo.length <= 132000 && CANONICAL_LOGO.test(logo)) return logo
+  if (logo.length > 2048 || /[\s\\*#]/.test(logo)) return ''
+  try {
+    const parsed = new URL(logo)
+    const isHttps = parsed.protocol === 'https:'
+    const isLoopback = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    return (isHttps || isLoopback) && parsed.hostname && !parsed.username && !parsed.password && !parsed.hash ? parsed.href : ''
+  } catch {
+    return ''
+  }
 }
 const APP_ICON_PRESETS = [
   { id: 'portal', label: 'Portal', bg: '#ede9fe', fg: '#5039f6', path: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z' },
@@ -558,7 +568,15 @@ function clientIconFetchCandidates(client: Client, launchUrl: string, overrideUr
   return out
 }
 
-function ClientAppFields({ client }: { client: Client }) {
+function ClientAppFields({
+  client,
+  onLogoSaved,
+  onDirtyChange,
+}: {
+  client: Client
+  onLogoSaved?: () => void
+  onDirtyChange?: (dirty: boolean) => void
+}) {
   const interactive = client.grantTypes.includes('authorization_code')
   const rolesLoad = useLoad(() => unwrap(api.GET('/api/v1/admin/roles')))
   const usersLoad = useLoad(() => unwrap(api.GET('/api/v1/admin/users')))
@@ -579,6 +597,57 @@ function ClientAppFields({ client }: { client: Client }) {
   const [statusError, setStatusError] = useState(false)
   const [fetching, setFetching] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const buildAppSnapshot = (values: {
+    description: string
+    launchUrl: string
+    published: boolean
+    logo: string
+    roles: Iterable<string>
+    userIds: Iterable<string>
+  }) =>
+    JSON.stringify({
+      description: values.description.trim(),
+      launchUrl: interactive ? values.launchUrl.trim() : '',
+      published: interactive && values.published,
+      logo: values.logo,
+      roles: interactive ? Array.from(values.roles).sort() : [],
+      userIds: interactive ? Array.from(values.userIds).sort() : [],
+    })
+  const [savedSnapshot, setSavedSnapshot] = useState(() =>
+    buildAppSnapshot({
+      description: client.description ?? '',
+      launchUrl: client.launchUrl || client.homeUrl || client.rootUrl || '',
+      published: Boolean(client.published),
+      logo: safeLogo(client.logo),
+      roles: client.roles ?? [],
+      userIds: client.userIds ?? [],
+    }),
+  )
+
+  useEffect(() => {
+    setSavedSnapshot(
+      buildAppSnapshot({
+        description: client.description ?? '',
+        launchUrl: client.launchUrl || client.homeUrl || client.rootUrl || '',
+        published: Boolean(client.published),
+        logo: safeLogo(client.logo),
+        roles: client.roles ?? [],
+        userIds: client.userIds ?? [],
+      }),
+    )
+  }, [client])
+
+  useEffect(() => {
+    const currentSnapshot = buildAppSnapshot({
+      description,
+      launchUrl,
+      published,
+      logo,
+      roles: selectedRoles,
+      userIds: selectedUsers,
+    })
+    onDirtyChange?.(currentSnapshot !== savedSnapshot)
+  }, [description, launchUrl, published, logo, selectedRoles, selectedUsers, savedSnapshot, onDirtyChange])
 
   function cancelAutoFetch() {
     autoFetchAbortRef.current?.abort()
@@ -591,6 +660,42 @@ function ClientAppFields({ client }: { client: Client }) {
       cancelAutoFetch()
     }
     setLogo(next)
+  }
+
+  async function persistLogo(nextLogo: string, successText: string) {
+    try {
+      const saved = await unwrap(
+        api.PUT('/api/v1/admin/clients/{id}/app', {
+          params: { path: { id: client.id } },
+          body: {
+            description: description.trim(),
+            logo: nextLogo,
+            launchUrl: interactive ? launchUrl.trim() : '',
+            published: interactive && published,
+            roles: interactive ? Array.from(selectedRoles) : [],
+            userIds: interactive ? Array.from(selectedUsers) : [],
+          },
+        }),
+      )
+      const persistedLogo = saved && typeof saved.logo === 'string' ? safeLogo(saved.logo) : nextLogo
+      if (saved && typeof saved.logo === 'string') {
+        setLogo(persistedLogo)
+      }
+      setSavedSnapshot(
+        buildAppSnapshot({
+          description,
+          launchUrl,
+          published,
+          logo: persistedLogo,
+          roles: selectedRoles,
+          userIds: selectedUsers,
+        }),
+      )
+      setLogoMessage(successText)
+      onLogoSaved?.()
+    } catch {
+      setLogoMessage('Icon loaded. Save My Apps settings to apply.')
+    }
   }
 
   useEffect(() => {
@@ -639,7 +744,7 @@ function ClientAppFields({ client }: { client: Client }) {
             const fetchedLogo = safeLogo(result.logo)
             if (fetchedLogo) {
               applyLogo(fetchedLogo, false)
-              setLogoMessage(`Icon loaded from ${result.sourceUrl || target}. Save publishing to apply.`)
+              await persistLogo(fetchedLogo, `Icon loaded from ${result.sourceUrl || target} and saved.`)
               return
             }
           } catch {
@@ -679,8 +784,9 @@ function ClientAppFields({ client }: { client: Client }) {
     setUploading(true)
     setLogoMessage('')
     try {
-      applyLogo(await logoForFile(file), true)
-      setLogoMessage('Logo loaded. Save publishing to apply.')
+      const nextLogo = await logoForFile(file)
+      applyLogo(nextLogo, true)
+      await persistLogo(nextLogo, 'Logo uploaded and saved.')
     } catch (error) {
       setLogoMessage(error instanceof Error ? error.message : 'Could not read logo file.', true)
     } finally {
@@ -707,8 +813,8 @@ function ClientAppFields({ client }: { client: Client }) {
           const fetchedLogo = safeLogo(result.logo)
           if (fetchedLogo) {
             applyLogo(fetchedLogo, true)
-            setLogoMessage(`Icon loaded from ${result.sourceUrl || target}. Save publishing to apply.`)
             setMenuOpen(false)
+            await persistLogo(fetchedLogo, `Icon loaded from ${result.sourceUrl || target} and saved.`)
             return
           }
           if (result.logo) {
@@ -825,8 +931,8 @@ function ClientAppFields({ client }: { client: Client }) {
                     role="menuitem"
                     onClick={() => {
                       applyLogo('', true)
-                      setLogoMessage('')
                       setMenuOpen(false)
+                      void persistLogo('', 'Logo removed.')
                     }}
                     className="flex w-full items-center rounded-lg px-2.5 py-2 text-left text-sm text-destructive hover:bg-muted"
                   >
@@ -849,7 +955,9 @@ function ClientAppFields({ client }: { client: Client }) {
                     setMenuOpen(false)
                     setLogoMessage('')
                     try {
-                      applyLogo(renderPresetLogoPNG(preset), true)
+                      const nextLogo = renderPresetLogoPNG(preset)
+                      applyLogo(nextLogo, true)
+                      void persistLogo(nextLogo, 'Preset logo saved.')
                     } catch (error) {
                       setLogoMessage(error instanceof Error ? error.message : 'Could not apply preset icon.', true)
                     }
@@ -2142,6 +2250,7 @@ function ClientDetail({
   )
   const [saving, setSaving] = useState(false)
   const [appSaving, setAppSaving] = useState(false)
+  const [appDirty, setAppDirty] = useState(false)
   const [error, setError] = useState('')
   const [savedMsg, setSavedMsg] = useState('')
   const [testSignInStatus, setTestSignInStatus] = useState('')
@@ -2365,6 +2474,7 @@ function ClientDetail({
         }),
       )
       setSavedMsg('My Apps settings saved.')
+      setAppDirty(false)
       onReload()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not save My Apps settings.')
@@ -2538,9 +2648,133 @@ function ClientDetail({
         ? 'Confidential'
         : 'Public'
 
+  const initialSettingsSnapshot = (() => {
+    const initDefaultSet = new Set(client.defaultScopes ?? [])
+    const initOptionalSet = new Set(client.scopes.filter((scope) => !initDefaultSet.has(scope)))
+    const initCustom = client.scopes
+      .filter((scope) => !(KNOWN_SCOPES as readonly string[]).includes(scope))
+      .join(' ')
+      .split(/[\s,]+/)
+      .filter((s) => s && !availableScopeNames.has(s))
+    const initTableDefaults = availableScopes.map((s) => s.name).filter((n) => initDefaultSet.has(n))
+    const initTableOptionals = availableScopes
+      .map((s) => s.name)
+      .filter((n) => !initDefaultSet.has(n) && initOptionalSet.has(n))
+    const initScopes = Array.from(new Set([...initTableDefaults, ...initTableOptionals, ...initCustom])).sort()
+    const initDefaults = Array.from(
+      new Set([...initTableDefaults, ...initCustom.filter((s) => initDefaultSet.has(s))]),
+    ).sort()
+    const initCode = client.grantTypes.includes('authorization_code')
+    const initEffectiveMethod: TokenMethod = client.confidential
+      ? (client.tokenEndpointAuthMethod ?? 'client_secret_basic')
+      : 'none'
+    const initPolicy = client.accessPolicy === 'assigned' ? 'assigned' : 'everyone'
+    return JSON.stringify({
+      name: client.name.trim(),
+      description: (client.description ?? '').trim(),
+      alwaysDisplayInUi: client.alwaysDisplayInUi ?? false,
+      enabled: client.enabled ?? true,
+      consentRequired: client.consentRequired ?? true,
+      grantTypes: [...client.grantTypes].sort(),
+      scopes: initScopes,
+      defaultScopes: initDefaults,
+      redirectUris: initCode ? client.redirectUris.map((s) => s.trim()).filter(Boolean) : [],
+      postLogoutRedirectUris: initCode
+        ? (client.postLogoutRedirectUris ?? []).map((s) => s.trim()).filter(Boolean)
+        : [],
+      webOrigins: (client.webOrigins ?? []).map((s) => s.trim()).filter(Boolean),
+      rootUrl: (client.rootUrl ?? '').trim(),
+      homeUrl: (client.homeUrl ?? '').trim(),
+      adminUrl: (client.adminUrl ?? '').trim(),
+      loginTheme: (client.loginTheme || 'klock.v1').trim() || 'klock.v1',
+      displayClientOnScreen: client.displayClientOnScreen ?? false,
+      consentScreenText: (client.consentScreenText ?? '').trim(),
+      loginHtml: (client.loginHtml ?? '').trim(),
+      loginCss: (client.loginCss ?? '').trim(),
+      frontChannelLogoutEnabled: client.frontChannelLogoutEnabled ?? false,
+      backchannelLogoutUrl: (client.backchannelLogoutUrl ?? '').trim(),
+      backchannelLogoutSessionRequired: client.backchannelLogoutSessionRequired ?? true,
+      backchannelLogoutRevokeOffline: client.backchannelLogoutRevokeOffline ?? false,
+      logoutConfirmation: client.logoutConfirmation ?? true,
+      requireDpop: client.requireDpop ?? false,
+      requirePkce: client.confidential ? (client.requirePkce ?? true) : true,
+      tokenEndpointAuthMethod: initEffectiveMethod,
+      jwksUri: (client.jwksUri ?? '').trim(),
+      jwksJson: (client.jwksJson ?? '').trim(),
+      accessPolicy: initPolicy,
+      allowedRoles: initPolicy === 'assigned' ? [...(client.allowedRoles ?? [])].sort() : [],
+      allowedUserIds: initPolicy === 'assigned' ? [...(client.allowedUserIds ?? [])].sort() : [],
+      accessTokenTtlSeconds: client.accessTokenTtlSeconds ?? 0,
+      idTokenTtlSeconds: client.idTokenTtlSeconds ?? 0,
+      refreshTokenTtlSeconds: client.refreshTokenTtlSeconds ?? 0,
+      defaultMaxAgeSeconds: client.defaultMaxAgeSeconds ?? 0,
+      idTokenSignedResponseAlg: client.idTokenSignedResponseAlg ?? '',
+    })
+  })()
+
+  const currentSettingsSnapshot = (() => {
+    const curGrants = [
+      ...(code ? ['authorization_code'] : []),
+      ...(refresh ? ['refresh_token'] : []),
+      ...(credentials ? ['client_credentials'] : []),
+      ...(deviceCode ? ['urn:ietf:params:oauth:grant-type:device_code'] : []),
+      ...(tokenExchange ? ['urn:ietf:params:oauth:grant-type:token-exchange'] : []),
+    ].sort()
+    const curTableDefaults = availableScopes.map((s) => s.name).filter((n) => defaultScopes.has(n))
+    const curTableOptionals = availableScopes
+      .map((s) => s.name)
+      .filter((n) => !defaultScopes.has(n) && optionalScopes.has(n))
+    const curScopes = Array.from(new Set([...curTableDefaults, ...curTableOptionals, ...extraCustomScopes])).sort()
+    const curDefaults = Array.from(
+      new Set([...curTableDefaults, ...extraCustomScopes.filter((s) => defaultScopes.has(s))]),
+    ).sort()
+    const curEffectiveMethod: TokenMethod = client.confidential ? tokenMethod : 'none'
+    return JSON.stringify({
+      name: name.trim(),
+      description: description.trim(),
+      alwaysDisplayInUi,
+      enabled,
+      consentRequired,
+      grantTypes: curGrants,
+      scopes: curScopes,
+      defaultScopes: curDefaults,
+      redirectUris: code ? redirects.map((s) => s.trim()).filter(Boolean) : [],
+      postLogoutRedirectUris: code ? postLogout.map((s) => s.trim()).filter(Boolean) : [],
+      webOrigins: webOrigins.map((s) => s.trim()).filter(Boolean),
+      rootUrl: rootUrl.trim(),
+      homeUrl: homeUrl.trim(),
+      adminUrl: adminUrl.trim(),
+      loginTheme: loginTheme.trim() || 'klock.v1',
+      displayClientOnScreen,
+      consentScreenText: consentScreenText.trim(),
+      loginHtml: loginHtml.trim(),
+      loginCss: loginCss.trim(),
+      frontChannelLogoutEnabled,
+      backchannelLogoutUrl: backchannelLogoutUrl.trim(),
+      backchannelLogoutSessionRequired,
+      backchannelLogoutRevokeOffline,
+      logoutConfirmation,
+      requireDpop,
+      requirePkce: client.confidential ? requirePkce : true,
+      tokenEndpointAuthMethod: curEffectiveMethod,
+      jwksUri: jwksUri.trim(),
+      jwksJson: jwksJson.trim(),
+      accessPolicy,
+      allowedRoles: accessPolicy === 'assigned' ? [...allowedRoles].sort() : [],
+      allowedUserIds: accessPolicy === 'assigned' ? [...allowedUserIds].sort() : [],
+      accessTokenTtlSeconds,
+      idTokenTtlSeconds,
+      refreshTokenTtlSeconds,
+      defaultMaxAgeSeconds,
+      idTokenSignedResponseAlg,
+    })
+  })()
+
+  const settingsDirty = currentSettingsSnapshot !== initialSettingsSnapshot
+
   const saveBar = (
     <div className="actions">
-      <Button type="submit" disabled={saving}>
+      <Button type="submit" disabled={saving || !settingsDirty}>
         {saving ? 'Saving…' : 'Save'}
       </Button>
     </div>
@@ -3222,9 +3456,9 @@ function ClientDetail({
           <Card className="p-5">
             <form className="stack" onSubmit={saveApp}>
               <h3 className="font-semibold">My Apps Launcher Tile</h3>
-              <ClientAppFields client={client} />
+              <ClientAppFields client={client} onLogoSaved={onReload} onDirtyChange={setAppDirty} />
               <div className="actions">
-                <Button type="submit" disabled={appSaving}>
+                <Button type="submit" disabled={appSaving || !appDirty}>
                   {appSaving ? 'Saving…' : 'Save My Apps settings'}
                 </Button>
               </div>

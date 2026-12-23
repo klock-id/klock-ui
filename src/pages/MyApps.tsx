@@ -77,13 +77,27 @@ function toneFor(id: string, name: string) {
   return toneClasses[hash % toneClasses.length]
 }
 
+function safeMyAppLogo(raw: string | undefined) {
+  const logo = String(raw ?? '').trim()
+  if (!logo) return ''
+  if (/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(logo)) return logo
+  if (logo.length > 2048 || /[\s\\*#]/.test(logo)) return ''
+  try {
+    const parsed = new URL(logo)
+    const isHttps = parsed.protocol === 'https:'
+    const isLoopback = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    return (isHttps || isLoopback) && parsed.hostname && !parsed.username && !parsed.password && !parsed.hash ? parsed.href : ''
+  } catch {
+    return ''
+  }
+}
+
 function ApplicationIcon({ app, large }: { app: MyApp; large?: boolean }) {
   const [failed, setFailed] = useState(false)
   const [needsLight, setNeedsLight] = useState(false)
   const imgRef = useRef<HTMLImageElement>(null)
-  const validLogo = Boolean(
-    app.logo && /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(app.logo),
-  )
+  const safeUrl = safeMyAppLogo(app.logo)
+  const validLogo = Boolean(safeUrl)
 
   function analyzeContrast() {
     const img = imgRef.current
@@ -141,7 +155,7 @@ function ApplicationIcon({ app, large }: { app: MyApp; large?: boolean }) {
       {showLogo ? (
         <img
           ref={imgRef}
-          src={app.logo}
+          src={safeUrl}
           alt=""
           className={cn('object-contain', large ? 'max-h-14 max-w-32' : 'size-full')}
           onLoad={analyzeContrast}
