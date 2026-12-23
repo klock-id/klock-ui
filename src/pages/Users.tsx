@@ -398,6 +398,8 @@ function CreateUserDialog({
             ...(text('firstName') ? { firstName: text('firstName') } : {}),
             ...(text('lastName') ? { lastName: text('lastName') } : {}),
             emailVerified: fields.get('emailVerified') === 'on',
+            sendSetupEmail: false,
+            generateSetupLink: false,
             roleIds,
           },
         }),
