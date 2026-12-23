@@ -1129,6 +1129,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/scim/outbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listOutboundScimTargets"];
+        put?: never;
+        post: operations["createOutboundScimTarget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/scim/outbound/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceID"];
+            };
+            cookie?: never;
+        };
+        get: operations["getOutboundScimTarget"];
+        put: operations["updateOutboundScimTarget"];
+        post?: never;
+        delete: operations["deleteOutboundScimTarget"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/scim/outbound/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["testOutboundScimTarget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/scim/outbound/{id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["syncOutboundScimTarget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/scim/outbound/{id}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceID"];
+            };
+            cookie?: never;
+        };
+        get: operations["listOutboundScimJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/domain-verifications": {
         parameters: {
             query?: never;
@@ -2704,6 +2792,8 @@ export interface components {
             /** Format: date-time */
             lastSignInAt?: string;
             externalId?: string;
+            /** @description One-time password setup link returned only on creation when generateSetupLink or sendSetupEmail is true */
+            setupUrl?: string;
         };
         AdminDirectory: {
             users: components["schemas"]["AdminUser"][];
@@ -2801,6 +2891,16 @@ export interface components {
             lastName?: string;
             /** @default true */
             emailVerified: boolean;
+            /**
+             * @description Send a one-time password setup link email after creating the user
+             * @default false
+             */
+            sendSetupEmail: boolean;
+            /**
+             * @description Generate and return a one-time setupUrl in the 201 response
+             * @default false
+             */
+            generateSetupLink: boolean;
             roleIds?: string[];
             publicMetadata?: {
                 [key: string]: unknown;
@@ -2945,6 +3045,97 @@ export interface components {
             createdAt: string;
             /** Format: date-time */
             updatedAt?: string;
+        };
+        OutboundScimTarget: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            baseUrl: string;
+            /** @enum {string} */
+            authType: "bearer" | "oauth2_client_credentials";
+            oauthTokenUrl?: string;
+            oauthClientId?: string;
+            oauthScopes?: string;
+            enabled: boolean;
+            syncUsers: boolean;
+            syncGroups: boolean;
+            /** @enum {string} */
+            deprovisionAction: "deactivate" | "delete";
+            /** @enum {string} */
+            scopeMode: "all_users" | "assigned_roles" | "app_policy";
+            allowedRoleIds: string[];
+            /** Format: uuid */
+            oauthClientIdRef?: string;
+            /** Format: uuid */
+            samlAppIdRef?: string;
+            linkedAppName?: string;
+            linkedAppProtocol?: string;
+            /** Format: date-time */
+            lastSyncAt?: string;
+            lastSyncStatus: string;
+            lastSyncError: string;
+            linkedUsers: number;
+            linkedGroups: number;
+            pendingJobs: number;
+            failedJobs: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        OutboundScimTargetInput: {
+            name: string;
+            /** Format: uri */
+            baseUrl: string;
+            /** @enum {string} */
+            authType?: "bearer" | "oauth2_client_credentials";
+            /** @description Bearer token or OAuth2 client secret (required on create; optional on update to preserve existing secret). */
+            secret?: string;
+            oauthTokenUrl?: string;
+            oauthClientId?: string;
+            oauthScopes?: string;
+            enabled?: boolean;
+            syncUsers?: boolean;
+            syncGroups?: boolean;
+            /** @enum {string} */
+            deprovisionAction?: "deactivate" | "delete";
+            /** @enum {string} */
+            scopeMode?: "all_users" | "assigned_roles" | "app_policy";
+            allowedRoleIds?: string[];
+            /** Format: uuid */
+            oauthClientIdRef?: string;
+            /** Format: uuid */
+            samlAppIdRef?: string;
+        };
+        OutboundScimTestResult: {
+            ok: boolean;
+            statusCode: number;
+            latencyMs: number;
+            message: string;
+            supportsPatch: boolean;
+            supportsFilter: boolean;
+        };
+        OutboundScimJob: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            targetId: string;
+            operation: string;
+            resourceType: string;
+            /** Format: uuid */
+            localId?: string;
+            /** @enum {string} */
+            status: "pending" | "delivered" | "dead";
+            attempts: number;
+            httpStatus: number;
+            latencyMs: number;
+            errorSummary: string;
+            /** Format: date-time */
+            nextRetryAt: string;
+            /** Format: date-time */
+            deliveredAt?: string;
+            /** Format: date-time */
+            createdAt: string;
         };
         ScimGroupMappingInput: {
             /** Format: uuid */
@@ -5831,6 +6022,192 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listOutboundScimTargets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Outbound SCIM 2.0 provisioning targets */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundScimTarget"][];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createOutboundScimTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutboundScimTargetInput"];
+            };
+        };
+        responses: {
+            /** @description Created outbound SCIM target */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundScimTarget"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getOutboundScimTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Outbound SCIM target details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundScimTarget"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateOutboundScimTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutboundScimTargetInput"];
+            };
+        };
+        responses: {
+            /** @description Updated outbound SCIM target */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundScimTarget"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteOutboundScimTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Outbound SCIM target deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    testOutboundScimTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Outbound SCIM connectivity check result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundScimTestResult"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    syncOutboundScimTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Full reconciliation job queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundScimJob"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listOutboundScimJobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recent outbound SCIM delivery jobs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundScimJob"][];
+                };
             };
             default: components["responses"]["Error"];
         };

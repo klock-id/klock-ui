@@ -20,8 +20,13 @@ type Token = components['schemas']['ScimToken']
 type Group = components['schemas']['ScimGroup']
 type Organization = components['schemas']['AdminOrganization']
 type Role = components['schemas']['AdminRole']
+type OutboundTarget = components['schemas']['OutboundScimTarget']
+type OutboundTargetInput = components['schemas']['OutboundScimTargetInput']
+type OutboundJob = components['schemas']['OutboundScimJob']
+type OutboundTestResult = components['schemas']['OutboundScimTestResult']
 
 export function Scim({ issuer }: { issuer: string }) {
+  const [scimTab, setScimTab] = useState<'inbound' | 'outbound'>('inbound')
   const tokens = useLoad(() => unwrap(api.GET('/api/v1/admin/scim/tokens')))
   const groups = useLoad(() => unwrap(api.GET('/api/v1/admin/scim/groups')))
   const stats = useLoad(() => unwrap(api.GET('/api/v1/admin/scim/stats')))
@@ -83,6 +88,33 @@ export function Scim({ issuer }: { issuer: string }) {
 
   return (
     <div className="stack">
+      <div className="flex flex-wrap gap-1 border-b" role="tablist" aria-label="SCIM direction">
+        {(
+          [
+            ['inbound', 'Inbound'],
+            ['outbound', 'Outbound'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={scimTab === key}
+            onClick={() => setScimTab(key)}
+            className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+              scimTab === key
+                ? 'border-primary text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {scimTab === 'outbound' ? (
+        <OutboundScimSection />
+      ) : (
+        <>
       <div className="toolbar">
         <p className="muted">
           Inbound SCIM 2.0 directory sync lets identity providers provision users and groups
@@ -341,6 +373,493 @@ export function Scim({ issuer }: { issuer: string }) {
         </Dialog>
       )}
       {secret && <Secret value={secret} onClose={() => setSecret('')} />}
+        </>
+      )}
+    </div>
+  )
+}
+
+function OutboundScimSection() {
+  const targets = useLoad(() => unwrap(api.GET('/api/v1/admin/scim/outbound')))
+  const roles = useLoad(() => unwrap(api.GET('/api/v1/admin/roles')))
+  const clients = useLoad(() => unwrap(api.GET('/api/v1/admin/clients')))
+  const samlApps = useLoad(() => unwrap(api.GET('/api/v1/admin/saml-apps')))
+
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [editing, setEditing] = useState<OutboundTarget | null>(null)
+  const [name, setName] = useState('')
+  const [baseUrl, setBaseUrl] = useState('')
+  const [authType, setAuthType] = useState<'bearer' | 'oauth2_client_credentials'>('bearer')
+  const [secret, setSecret] = useState('')
+  const [oauthTokenUrl, setOauthTokenUrl] = useState('')
+  const [oauthClientId, setOauthClientId] = useState('')
+  const [oauthScopes, setOauthScopes] = useState('')
+  const [enabled, setEnabled] = useState(true)
+  const [syncUsers, setSyncUsers] = useState(true)
+  const [syncGroups, setSyncGroups] = useState(true)
+  const [deprovisionAction, setDeprovisionAction] = useState<'deactivate' | 'delete'>('deactivate')
+  const [scopeMode, setScopeMode] = useState<'all_users' | 'assigned_roles' | 'app_policy'>('all_users')
+  const [allowedRoles, setAllowedRoles] = useState<Set<string>>(new Set())
+  const [linkedApp, setLinkedApp] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const [testResults, setTestResults] = useState<Record<string, OutboundTestResult | { error: string }>>({})
+  const [syncNotices, setSyncNotices] = useState<Record<string, string>>({})
+  const [jobsByTarget, setJobsByTarget] = useState<Record<string, OutboundJob[] | null>>({})
+
+  function openCreate() {
+    setEditing(null)
+    setName('')
+    setBaseUrl('')
+    setAuthType('bearer')
+    setSecret('')
+    setOauthTokenUrl('')
+    setOauthClientId('')
+    setOauthScopes('')
+    setEnabled(true)
+    setSyncUsers(true)
+    setSyncGroups(true)
+    setDeprovisionAction('deactivate')
+    setScopeMode('all_users')
+    setAllowedRoles(new Set())
+    setLinkedApp('')
+    setError('')
+    setDialogOpen(true)
+  }
+
+  function openEdit(target: OutboundTarget) {
+    setEditing(target)
+    setName(target.name)
+    setBaseUrl(target.baseUrl)
+    setAuthType(target.authType)
+    setSecret('')
+    setOauthTokenUrl(target.oauthTokenUrl ?? '')
+    setOauthClientId(target.oauthClientId ?? '')
+    setOauthScopes(target.oauthScopes ?? '')
+    setEnabled(target.enabled)
+    setSyncUsers(target.syncUsers)
+    setSyncGroups(target.syncGroups)
+    setDeprovisionAction(target.deprovisionAction)
+    setScopeMode(target.scopeMode)
+    setAllowedRoles(new Set(target.allowedRoleIds ?? []))
+    setLinkedApp(
+      target.oauthClientIdRef
+        ? `oidc:${target.oauthClientIdRef}`
+        : target.samlAppIdRef
+          ? `saml:${target.samlAppIdRef}`
+          : '',
+    )
+    setError('')
+    setDialogOpen(true)
+  }
+
+  async function saveTarget(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      const body: OutboundTargetInput = {
+        name: name.trim(),
+        baseUrl: baseUrl.trim(),
+        authType,
+        enabled,
+        syncUsers,
+        syncGroups,
+        deprovisionAction,
+        scopeMode,
+      }
+      if (secret.trim()) body.secret = secret.trim()
+      if (authType === 'oauth2_client_credentials') {
+        body.oauthTokenUrl = oauthTokenUrl.trim()
+        body.oauthClientId = oauthClientId.trim()
+        body.oauthScopes = oauthScopes.trim()
+      }
+      if (scopeMode === 'assigned_roles') {
+        body.allowedRoleIds = Array.from(allowedRoles)
+      }
+      if (scopeMode === 'app_policy' && linkedApp) {
+        const [proto, id] = linkedApp.split(':')
+        if (proto === 'oidc') body.oauthClientIdRef = id
+        if (proto === 'saml') body.samlAppIdRef = id
+      }
+      if (editing) {
+        await unwrap(
+          api.PUT('/api/v1/admin/scim/outbound/{id}', {
+            params: { path: { id: editing.id } },
+            body,
+          }),
+        )
+      } else {
+        await unwrap(api.POST('/api/v1/admin/scim/outbound', { body }))
+      }
+      setDialogOpen(false)
+      targets.reload()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeTarget(target: OutboundTarget) {
+    if (!window.confirm(`Delete outbound SCIM target "${target.name}"?`)) return
+    setBusy(true)
+    setError('')
+    try {
+      await unwrap(
+        api.DELETE('/api/v1/admin/scim/outbound/{id}', { params: { path: { id: target.id } } }),
+      )
+      targets.reload()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function testTarget(id: string) {
+    setBusy(true)
+    try {
+      const res = await unwrap(
+        api.POST('/api/v1/admin/scim/outbound/{id}/test', { params: { path: { id } } }),
+      )
+      setTestResults((prev) => ({ ...prev, [id]: res }))
+    } catch (err) {
+      setTestResults((prev) => ({ ...prev, [id]: { error: (err as Error).message } }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function syncTarget(id: string) {
+    setBusy(true)
+    try {
+      await unwrap(
+        api.POST('/api/v1/admin/scim/outbound/{id}/sync', { params: { path: { id } } }),
+      )
+      setSyncNotices((prev) => ({ ...prev, [id]: 'Full reconciliation queued.' }))
+      targets.reload()
+    } catch (err) {
+      setSyncNotices((prev) => ({ ...prev, [id]: (err as Error).message }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function toggleJobs(id: string) {
+    if (jobsByTarget[id] !== undefined) {
+      setJobsByTarget((prev) => {
+        const copy = { ...prev }
+        delete copy[id]
+        return copy
+      })
+      return
+    }
+    setJobsByTarget((prev) => ({ ...prev, [id]: null }))
+    try {
+      const rows = await unwrap(
+        api.GET('/api/v1/admin/scim/outbound/{id}/jobs', { params: { path: { id } } }),
+      )
+      setJobsByTarget((prev) => ({ ...prev, [id]: rows }))
+    } catch {
+      setJobsByTarget((prev) => ({ ...prev, [id]: [] }))
+    }
+  }
+
+  return (
+    <div className="stack">
+      <div className="toolbar">
+        <p className="muted">
+          Push Klock users and roles automatically to downstream SaaS apps (such as AWS IAM Identity
+          Center, Slack, GitHub, or Cloudflare) via SCIM 2.0.
+        </p>
+        <Button disabled={busy} onClick={openCreate}>
+          <Plus size={16} /> Add outbound target
+        </Button>
+      </div>
+      {error && !dialogOpen && <Alert>{error}</Alert>}
+      {targets.error && <Alert>{targets.error}</Alert>}
+      {targets.loading ? (
+        <Loading />
+      ) : !targets.data?.length ? (
+        <Empty
+          title="No outbound SCIM targets"
+          description="Add a SCIM 2.0 target to provision and deprovision users automatically when changes happen in Klock."
+        />
+      ) : (
+        <div className="stack">
+          {targets.data.map((target) => {
+            const testRes = testResults[target.id]
+            const jobs = jobsByTarget[target.id]
+            const scopeLabel =
+              target.scopeMode === 'app_policy' && target.linkedAppName
+                ? `Linked: ${target.linkedAppName} (${(target.linkedAppProtocol ?? 'app').toUpperCase()})`
+                : target.scopeMode === 'assigned_roles'
+                  ? `Roles (${target.allowedRoleIds.length})`
+                  : 'All active users'
+            return (
+              <Card key={target.id} className="stack p-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <strong>{target.name}</strong>
+                      <Badge variant={target.enabled ? 'default' : 'secondary'}>
+                        {target.enabled ? 'Enabled' : 'Paused'}
+                      </Badge>
+                      <Badge variant="secondary">
+                        {target.authType === 'oauth2_client_credentials' ? 'OAuth2' : 'Bearer'}
+                      </Badge>
+                      <Badge variant="secondary">{scopeLabel}</Badge>
+                    </div>
+                    <p className="muted mt-1 text-xs">
+                      {target.baseUrl} · Linked users: {target.linkedUsers} · Linked groups:{' '}
+                      {target.linkedGroups} · Pending: {target.pendingJobs} · Failed:{' '}
+                      {target.failedJobs}
+                    </p>
+                    <p className="muted text-xs">
+                      {target.lastSyncAt
+                        ? `Last sync ${new Date(target.lastSyncAt).toLocaleString()} (${target.lastSyncStatus || 'ok'})${target.lastSyncError ? `: ${target.lastSyncError}` : ''}`
+                        : 'Not synced yet.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void testTarget(target.id)}>
+                      Test connection
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void syncTarget(target.id)}>
+                      Sync now
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => void toggleJobs(target.id)}>
+                      {jobs !== undefined ? 'Hide history' : 'Sync history'}
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => openEdit(target)}>
+                      Edit
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Delete ${target.name}`}
+                      onClick={() => void removeTarget(target)}
+                    >
+                      <Trash2 size={15} />
+                    </Button>
+                  </div>
+                </div>
+                {testRes && (
+                  <p className={`text-xs ${'ok' in testRes && testRes.ok ? 'text-foreground' : 'text-destructive'}`}>
+                    {'error' in testRes ? testRes.error : `${testRes.message} (${testRes.latencyMs}ms)`}
+                  </p>
+                )}
+                {syncNotices[target.id] && <p className="muted text-xs">{syncNotices[target.id]}</p>}
+                {jobs !== undefined && (
+                  <div className="overflow-x-auto">
+                    {jobs === null ? (
+                      <Loading />
+                    ) : !jobs.length ? (
+                      <p className="muted text-xs">No sync jobs recorded yet.</p>
+                    ) : (
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Operation</th>
+                            <th>Status</th>
+                            <th>HTTP</th>
+                            <th>Latency</th>
+                            <th>Attempts</th>
+                            <th>Time</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {jobs.slice(0, 20).map((job) => (
+                            <tr key={job.id}>
+                              <td>
+                                {job.operation}
+                                {job.errorSummary ? ` — ${job.errorSummary}` : ''}
+                              </td>
+                              <td>{job.status}</td>
+                              <td>{job.httpStatus || '—'}</td>
+                              <td>{job.latencyMs ? `${job.latencyMs}ms` : '—'}</td>
+                              <td>{job.attempts}</td>
+                              <td>{new Date(job.createdAt).toLocaleString()}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                )}
+              </Card>
+            )
+          })}
+        </div>
+      )}
+
+      <Dialog
+        title={editing ? 'Edit outbound SCIM target' : 'Add outbound SCIM target'}
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+      >
+        <form className="stack" onSubmit={saveTarget}>
+          <Field label="Target name">
+            <Input
+              id="outbound-name"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="AWS IAM Identity Center"
+            />
+          </Field>
+          <Field label="SCIM 2.0 Base URL">
+            <Input
+              id="outbound-url"
+              type="url"
+              required
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="https://scim.us-east-1.amazonaws.com/.../scim/v2"
+            />
+          </Field>
+          <Field label="Authentication">
+            <Select
+              id="outbound-auth"
+              value={authType}
+              onChange={(e) => setAuthType(e.target.value as 'bearer' | 'oauth2_client_credentials')}
+            >
+              <option value="bearer">Bearer token</option>
+              <option value="oauth2_client_credentials">OAuth2 client credentials</option>
+            </Select>
+          </Field>
+          <Field label={editing ? 'Secret (leave blank to keep existing)' : 'Bearer token / Client secret'}>
+            <Input
+              id="outbound-secret"
+              type="password"
+              required={!editing}
+              value={secret}
+              onChange={(e) => setSecret(e.target.value)}
+            />
+          </Field>
+          {authType === 'oauth2_client_credentials' && (
+            <>
+              <Field label="OAuth2 Token URL">
+                <Input
+                  id="outbound-token-url"
+                  type="url"
+                  required
+                  value={oauthTokenUrl}
+                  onChange={(e) => setOauthTokenUrl(e.target.value)}
+                />
+              </Field>
+              <Field label="OAuth2 Client ID">
+                <Input
+                  id="outbound-client-id"
+                  required
+                  value={oauthClientId}
+                  onChange={(e) => setOauthClientId(e.target.value)}
+                />
+              </Field>
+              <Field label="OAuth2 Scopes (optional)">
+                <Input
+                  id="outbound-scopes"
+                  value={oauthScopes}
+                  onChange={(e) => setOauthScopes(e.target.value)}
+                  placeholder="scim.write"
+                />
+              </Field>
+            </>
+          )}
+          <Field label="Deprovision action">
+            <Select
+              id="outbound-deprov"
+              value={deprovisionAction}
+              onChange={(e) => setDeprovisionAction(e.target.value as 'deactivate' | 'delete')}
+            >
+              <option value="deactivate">Deactivate user (active=false)</option>
+              <option value="delete">Delete user</option>
+            </Select>
+          </Field>
+          <Field label="User scope">
+            <Select
+              id="outbound-scope"
+              value={scopeMode}
+              onChange={(e) => setScopeMode(e.target.value as 'all_users' | 'assigned_roles' | 'app_policy')}
+            >
+              <option value="all_users">All active tenant users</option>
+              <option value="assigned_roles">Users with specific tenant roles</option>
+              <option value="app_policy">Follow an OIDC / SAML app access policy</option>
+            </Select>
+          </Field>
+          {scopeMode === 'assigned_roles' && (
+            <div className="stack">
+              <span className="text-sm font-medium">Allowed roles</span>
+              <div className="flex flex-wrap gap-3">
+                {(roles.data ?? []).map((r: Role) => (
+                  <label key={r.id} className="inline-flex items-center gap-1.5 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={allowedRoles.has(r.id)}
+                      onChange={(e) => {
+                        setAllowedRoles((prev) => {
+                          const next = new Set(prev)
+                          if (e.target.checked) next.add(r.id)
+                          else next.delete(r.id)
+                          return next
+                        })
+                      }}
+                    />
+                    {r.name}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+          {scopeMode === 'app_policy' && (
+            <Field label="Linked application">
+              <Select
+                id="outbound-app"
+                value={linkedApp}
+                onChange={(e) => setLinkedApp(e.target.value)}
+                required
+              >
+                <option value="">Select an OIDC or SAML application</option>
+                {(clients.data ?? []).map((c) => (
+                  <option key={c.id} value={`oidc:${c.id}`}>
+                    {c.name} (OIDC)
+                  </option>
+                ))}
+                {(samlApps.data && !Array.isArray(samlApps.data) ? samlApps.data.apps : []).map((a) => (
+                  <option key={a.id} value={`saml:${a.id}`}>
+                    {a.name} (SAML)
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+          <div className="flex flex-wrap gap-4 text-sm">
+            <label className="inline-flex items-center gap-1.5">
+              <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+              Enabled
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input type="checkbox" checked={syncUsers} onChange={(e) => setSyncUsers(e.target.checked)} />
+              Sync users
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input type="checkbox" checked={syncGroups} onChange={(e) => setSyncGroups(e.target.checked)} />
+              Sync groups (Roles)
+            </label>
+          </div>
+          {error && <Alert>{error}</Alert>}
+          <div className="actions">
+            <Button type="button" variant="outline" disabled={busy} onClick={() => setDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {busy ? 'Saving…' : editing ? 'Save changes' : 'Create outbound target'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   )
 }
