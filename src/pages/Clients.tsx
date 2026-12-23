@@ -500,14 +500,78 @@ async function logoForFile(file: File) {
   return scaleCanvasToEdge(trimTransparentCanvas(canvas), edge).toDataURL('image/png')
 }
 
+const attemptedAutoIconFetches = new Set<string>()
+
+function autoIconFetchCandidates(client: Client, launchUrl: string) {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const addUrl = (raw: string | undefined, originOnly = false) => {
+    if (out.length >= 3) return
+    const trimmed = (raw ?? '').trim()
+    if (!trimmed || trimmed.includes('*')) return
+    try {
+      const parsed = new URL(trimmed)
+      if (parsed.protocol !== 'https:') return
+      const candidate = originOnly ? parsed.origin : parsed.toString()
+      if (!seen.has(candidate)) {
+        seen.add(candidate)
+        out.push(candidate)
+      }
+    } catch {
+      // Ignore invalid URLs.
+    }
+  }
+  addUrl(launchUrl)
+  addUrl(client.homeUrl)
+  addUrl(client.rootUrl)
+  for (const redir of client.redirectUris ?? []) addUrl(redir, true)
+  return out
+}
+
+function clientIconFetchCandidates(client: Client, launchUrl: string, overrideUrl: string) {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const addUrl = (raw: string | undefined, originOnly = false) => {
+    const trimmed = (raw ?? '').trim()
+    if (!trimmed || trimmed.includes('*')) return
+    try {
+      const parsed = new URL(trimmed)
+      if (parsed.protocol !== 'https:') return
+      const candidate = originOnly ? parsed.origin : parsed.toString()
+      if (!seen.has(candidate)) {
+        seen.add(candidate)
+        out.push(candidate)
+      }
+    } catch {
+      // Ignore invalid URLs.
+    }
+  }
+
+  addUrl(overrideUrl)
+  addUrl(launchUrl)
+  addUrl(client.homeUrl)
+  addUrl(client.rootUrl)
+  for (const origin of client.webOrigins ?? []) addUrl(origin)
+  for (const redir of client.redirectUris ?? []) addUrl(redir, true)
+  for (const postLogout of client.postLogoutRedirectUris ?? []) addUrl(postLogout, true)
+  addUrl(client.adminUrl)
+  return out
+}
+
 function ClientAppFields({ client }: { client: Client }) {
   const interactive = client.grantTypes.includes('authorization_code')
   const rolesLoad = useLoad(() => unwrap(api.GET('/api/v1/admin/roles')))
   const usersLoad = useLoad(() => unwrap(api.GET('/api/v1/admin/users')))
   const fileRef = useRef<HTMLInputElement>(null)
+  const menuWrapRef = useRef<HTMLDivElement>(null)
   const [description, setDescription] = useState(client.description ?? '')
-  const [launchUrl, setLaunchUrl] = useState(client.launchUrl ?? '')
+  const [launchUrl, setLaunchUrl] = useState(client.launchUrl || client.homeUrl || client.rootUrl || '')
+  const [iconSourceUrl, setIconSourceUrl] = useState('')
   const [logo, setLogo] = useState(() => safeLogo(client.logo))
+  const manualOverrideRef = useRef(Boolean(safeLogo(client.logo)))
+  const autoFetchAbortRef = useRef<AbortController | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [showFetchInput, setShowFetchInput] = useState(false)
   const [published, setPublished] = useState(Boolean(client.published))
   const [selectedRoles, setSelectedRoles] = useState<Set<string>>(() => new Set(client.roles ?? []))
   const [selectedUsers, setSelectedUsers] = useState<Set<string>>(() => new Set(client.userIds ?? []))
@@ -515,6 +579,86 @@ function ClientAppFields({ client }: { client: Client }) {
   const [statusError, setStatusError] = useState(false)
   const [fetching, setFetching] = useState(false)
   const [uploading, setUploading] = useState(false)
+
+  function cancelAutoFetch() {
+    autoFetchAbortRef.current?.abort()
+    autoFetchAbortRef.current = null
+  }
+
+  function applyLogo(next: string, manual = true) {
+    if (manual) {
+      manualOverrideRef.current = true
+      cancelAutoFetch()
+    }
+    setLogo(next)
+  }
+
+  useEffect(() => {
+    if (!menuOpen) return
+    function onDocClick(event: MouseEvent) {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    document.addEventListener('click', onDocClick)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('click', onDocClick)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [menuOpen])
+
+  useEffect(() => {
+    if (!interactive || logo || manualOverrideRef.current) return
+    const candidates = autoIconFetchCandidates(client, launchUrl)
+    if (candidates.length === 0) return
+    const attemptKey = `${client.id}|${candidates.join('|')}`
+    if (attemptedAutoIconFetches.has(attemptKey)) return
+    attemptedAutoIconFetches.add(attemptKey)
+
+    const controller = new AbortController()
+    autoFetchAbortRef.current = controller
+    let cancelled = false
+    setFetching(true)
+
+    void (async () => {
+      try {
+        for (const target of candidates) {
+          if (cancelled || controller.signal.aborted || manualOverrideRef.current) return
+          try {
+            const result = await unwrap(
+              api.POST('/api/v1/admin/apps/fetch-icon', {
+                body: { url: target },
+                signal: controller.signal,
+              }),
+            )
+            if (cancelled || controller.signal.aborted || manualOverrideRef.current) return
+            const fetchedLogo = safeLogo(result.logo)
+            if (fetchedLogo) {
+              applyLogo(fetchedLogo, false)
+              setLogoMessage(`Icon loaded from ${result.sourceUrl || target}. Save publishing to apply.`)
+              return
+            }
+          } catch {
+            // Try next candidate silently during auto-fetch.
+          }
+        }
+      } finally {
+        if (autoFetchAbortRef.current === controller) {
+          autoFetchAbortRef.current = null
+          if (!cancelled) setFetching(false)
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [client.id, client.homeUrl, client.rootUrl, interactive, launchUrl])
 
   function setLogoMessage(message: string, error = false) {
     setStatus(message)
@@ -535,7 +679,7 @@ function ClientAppFields({ client }: { client: Client }) {
     setUploading(true)
     setLogoMessage('')
     try {
-      setLogo(await logoForFile(file))
+      applyLogo(await logoForFile(file), true)
       setLogoMessage('Logo loaded. Save publishing to apply.')
     } catch (error) {
       setLogoMessage(error instanceof Error ? error.message : 'Could not read logo file.', true)
@@ -545,26 +689,36 @@ function ClientAppFields({ client }: { client: Client }) {
   }
 
   async function fetchIcon() {
-    const target = launchUrl.trim()
-    if (!target) {
-      setLogoMessage('Enter an HTTPS sign-in initiation URL below first.', true)
+    const candidates = clientIconFetchCandidates(client, launchUrl, iconSourceUrl)
+    if (candidates.length === 0) {
+      setLogoMessage('Enter an HTTPS icon URL, sign-in initiation URL, or configure an HTTPS URL in Access settings first.', true)
       return
     }
+    cancelAutoFetch()
     setFetching(true)
     setLogoMessage('')
+    let lastError = 'Could not fetch an icon.'
     try {
-      const result = await unwrap(
-        api.POST('/api/v1/admin/apps/fetch-icon', { body: { url: target } }),
-      )
-      const fetchedLogo = safeLogo(result.logo)
-      if (fetchedLogo) {
-        setLogo(fetchedLogo)
-        setLogoMessage(`Icon loaded from ${result.sourceUrl || target}. Save publishing to apply.`)
-      } else if (result.logo) {
-        setLogoMessage('The fetched icon was not a valid PNG. Try another URL or upload a logo.', true)
+      for (const target of candidates) {
+        try {
+          const result = await unwrap(
+            api.POST('/api/v1/admin/apps/fetch-icon', { body: { url: target } }),
+          )
+          const fetchedLogo = safeLogo(result.logo)
+          if (fetchedLogo) {
+            applyLogo(fetchedLogo, true)
+            setLogoMessage(`Icon loaded from ${result.sourceUrl || target}. Save publishing to apply.`)
+            setMenuOpen(false)
+            return
+          }
+          if (result.logo) {
+            lastError = 'The fetched icon was not a valid PNG. Try another URL or upload a logo.'
+          }
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : 'Could not fetch an icon.'
+        }
       }
-    } catch (error) {
-      setLogoMessage(error instanceof Error ? error.message : 'Could not fetch an icon.', true)
+      setLogoMessage(lastError, true)
     } finally {
       setFetching(false)
     }
@@ -573,82 +727,142 @@ function ClientAppFields({ client }: { client: Client }) {
   return (
     <div className="stack">
       <fieldset className="grid gap-3">
-        <legend className="text-sm font-medium">Application tile</legend>
-        <div className="flex items-center gap-3 rounded-lg border bg-muted/30 p-3">
-          <div className="flex h-14 max-w-40 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-card px-1">
-            {logo ? (
-              <img src={logo} alt="" className="max-h-14 max-w-full object-contain" />
-            ) : (
-              <AppWindow size={24} className="text-muted-foreground" />
+        <legend className="text-sm font-medium">Application logo</legend>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/svg+xml"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            void chooseFile(file)
+          }}
+        />
+        <div className="flex flex-wrap items-start gap-4">
+          <div ref={menuWrapRef} className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="Change application logo"
+              onClick={() => setMenuOpen((open) => !open)}
+              className="group relative flex min-w-36 items-center gap-3 rounded-xl border bg-muted/30 p-3 text-left transition hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            >
+              <div className="flex h-14 max-w-40 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-card px-1">
+                {logo ? (
+                  <img src={logo} alt="" className="max-h-14 max-w-full object-contain" />
+                ) : (
+                  <AppWindow size={24} className="text-muted-foreground" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <p className="truncate font-medium">{client.name}</p>
+                <p className="muted truncate">{client.clientId}</p>
+              </div>
+              <span
+                className={`absolute top-1.5 right-1.5 rounded-full border bg-background/90 px-2 py-0.5 text-[10px] font-medium transition ${
+                  fetching || menuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+                }`}
+              >
+                {fetching ? 'Fetching…' : uploading ? 'Reading…' : 'Change logo'}
+              </span>
+            </button>
+            {menuOpen && (
+              <div
+                role="menu"
+                className="absolute top-full left-0 z-30 mt-2 flex w-64 flex-col gap-1 rounded-xl border bg-popover p-1.5 shadow-lg"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={uploading}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    fileRef.current?.click()
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-muted"
+                >
+                  <Upload size={14} /> Upload logo
+                </button>
+                {interactive && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => setShowFetchInput((open) => !open)}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-muted"
+                    >
+                      <ImagePlus size={14} /> Fetch from URL
+                    </button>
+                    {showFetchInput && (
+                      <div className="flex items-center gap-1.5 px-1.5 pb-1.5">
+                        <Input
+                          type="url"
+                          value={iconSourceUrl}
+                          disabled={fetching}
+                          onChange={(event) => setIconSourceUrl(event.target.value)}
+                          placeholder="https://example.com"
+                          aria-label="Website or image URL to fetch logo from"
+                          className="h-8 text-xs"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={fetching}
+                          onClick={() => void fetchIcon()}
+                        >
+                          {fetching ? '…' : 'Fetch'}
+                        </Button>
+                      </div>
+                    )}
+                  </>
+                )}
+                {logo && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      applyLogo('', true)
+                      setLogoMessage('')
+                      setMenuOpen(false)
+                    }}
+                    className="flex w-full items-center rounded-lg px-2.5 py-2 text-left text-sm text-destructive hover:bg-muted"
+                  >
+                    Remove logo
+                  </button>
+                )}
+              </div>
             )}
           </div>
-          <div className="min-w-0">
-            <p className="truncate font-medium">{client.name}</p>
-            <p className="muted truncate">{client.clientId}</p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/svg+xml"
-            className="hidden"
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              void chooseFile(file)
-            }}
-          />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={uploading}
-            onClick={() => fileRef.current?.click()}
-          >
-            <Upload size={14} /> {uploading ? 'Reading…' : 'Upload logo'}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={fetching || !interactive}
-            onClick={() => void fetchIcon()}
-          >
-            <ImagePlus size={14} /> {fetching ? 'Fetching…' : 'Fetch from URL'}
-          </Button>
-          {logo && (
-            <Button type="button" variant="ghost" size="sm" onClick={() => setLogo('')}>
-              Remove
-            </Button>
-          )}
-          <span className="muted">PNG, JPEG, WebP or SVG up to 2 MB, scaled to 256 px.</span>
-        </div>
-        <div>
-          <p className="muted mb-2">Or choose a preset icon:</p>
-          <div className="flex flex-wrap gap-2">
-            {APP_ICON_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                title={preset.label}
-                aria-label={`Use ${preset.label} preset icon`}
-                onClick={() => {
-                  setLogoMessage('')
-                  try {
-                    setLogo(renderPresetLogoPNG(preset))
-                  } catch (error) {
-                    setLogoMessage(error instanceof Error ? error.message : 'Could not apply preset icon.', true)
-                  }
-                }}
-                className="flex size-9 items-center justify-center rounded-lg border"
-                style={{ background: preset.bg, color: preset.fg }}
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d={preset.path} />
-                </svg>
-              </button>
-            ))}
+          <div className="min-w-52 flex-1">
+            <p className="muted mb-2">Or choose a preset icon:</p>
+            <div className="flex flex-wrap gap-2">
+              {APP_ICON_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  title={preset.label}
+                  aria-label={`Use ${preset.label} preset icon`}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    setLogoMessage('')
+                    try {
+                      applyLogo(renderPresetLogoPNG(preset), true)
+                    } catch (error) {
+                      setLogoMessage(error instanceof Error ? error.message : 'Could not apply preset icon.', true)
+                    }
+                  }}
+                  className="flex size-9 items-center justify-center rounded-lg border"
+                  style={{ background: preset.bg, color: preset.fg }}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d={preset.path} />
+                  </svg>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
         <input type="hidden" name="logo" value={logo} />
