@@ -793,16 +793,17 @@ function Login({ config }: { config: Config }) {
     const form = new FormData(e.currentTarget)
     try {
       if (mode === 'mfa') {
+        const code = String(form.get('code') ?? '').replace(/[\s-]+/g, '')
         if (mfaMode === 'email_otp') {
           await unwrap(
             api.POST('/auth/mfa/email-otp/verify', {
-              body: { code: String(form.get('code') ?? '').trim() },
+              body: { code },
             }),
           )
         } else {
           await unwrap(
             api.POST('/auth/mfa/verify', {
-              body: { mfaTicket: ticket, code: String(form.get('code') ?? '').trim() },
+              body: { mfaTicket: ticket, code },
             }),
           )
         }
@@ -812,7 +813,7 @@ function Login({ config }: { config: Config }) {
       if (mode === 'enroll') {
         await unwrap(
           api.POST('/auth/mfa/confirm', {
-            body: { code: String(form.get('code') ?? '').trim() },
+            body: { code: String(form.get('code') ?? '').replace(/[\s-]+/g, '') },
             headers: { 'X-Klock-Enrollment-Token': enrollToken },
           }),
         )
@@ -888,7 +889,7 @@ function Login({ config }: { config: Config }) {
           api.POST('/auth/passwordless/verify', {
             body: {
               challengeId: otpChallengeId,
-              code: String(form.get('code') ?? '').trim(),
+              code: String(form.get('code') ?? '').replace(/[\s-]+/g, ''),
             },
           }),
         )
