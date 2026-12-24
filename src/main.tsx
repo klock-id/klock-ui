@@ -750,7 +750,12 @@ function Login({ config }: { config: Config }) {
       )
       handleMfaOrSignedIn(result)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in with passkey')
+      const msg = err instanceof Error ? err.message : 'Unable to sign in with passkey'
+      if ((err as { status?: number })?.status === 401 || /invalid or expired credentials/i.test(msg)) {
+        setError('No passkey found for this account. Sign in with your password first, then add a passkey in Account & security.')
+      } else {
+        setError(msg)
+      }
     } finally {
       setBusy(false)
     }
