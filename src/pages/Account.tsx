@@ -21,8 +21,10 @@ import {
   Field,
   Input,
   Loading,
+  Select,
   cn,
 } from '../components/ui'
+import { activeTimezone, detectedBrowserTimezone, formatDateTime, formatUTCISO, setTimezonePref, timezoneOptions } from '../lib/time'
 import { serializeCredential, toCreationOptions } from '../lib/webauthn'
 
 type Session = components['schemas']['CurrentSession']
@@ -73,6 +75,7 @@ export function Account({
     firstName: me.firstName ?? '',
     lastName: me.lastName ?? '',
     picture: me.picture ?? '',
+    zoneinfo: me.zoneinfo ?? '',
   })
   const [avatarFailed, setAvatarFailed] = useState(false)
 
@@ -113,6 +116,7 @@ export function Account({
             firstName: profile.firstName.trim(),
             lastName: profile.lastName.trim(),
             picture: profile.picture.trim(),
+            zoneinfo: profile.zoneinfo.trim(),
           },
         }),
       )
@@ -121,7 +125,9 @@ export function Account({
         firstName: updated.firstName ?? '',
         lastName: updated.lastName ?? '',
         picture: updated.picture ?? '',
+        zoneinfo: updated.zoneinfo ?? '',
       })
+      setTimezonePref(updated.zoneinfo ? updated.zoneinfo : 'local')
       setAvatarFailed(false)
       setNotice('Profile saved.')
       onSessionChange?.()
@@ -394,6 +400,22 @@ export function Account({
                     onChange={(e) => setProfile((prev) => ({ ...prev, lastName: e.target.value }))}
                   />
                 </Field>
+                <div className="sm:col-span-2">
+                  <Field label="Timezone">
+                    <Select
+                      id="account-timezone"
+                      value={profile.zoneinfo}
+                      onChange={(e) => setProfile({ ...profile, zoneinfo: e.target.value })}
+                    >
+                      <option value="">Browser local ({detectedBrowserTimezone()})</option>
+                      {timezoneOptions(profile.zoneinfo).map((tz) => (
+                        <option key={tz} value={tz}>
+                          {tz}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                </div>
               </div>
               <div className="actions">
                 <Button type="submit" disabled={!!busy}>
@@ -437,8 +459,8 @@ export function Account({
                 </div>
                 <div>
                   <dt className="muted">Last strong authentication</dt>
-                  <dd>
-                    {me.authTime ? new Date(me.authTime * 1000).toLocaleString() : '—'}
+                  <dd title={me.authTime ? `${formatUTCISO(new Date(me.authTime * 1000))} (UTC)` : undefined}>
+                    {me.authTime ? formatDateTime(new Date(me.authTime * 1000), activeTimezone(me.zoneinfo)) : '—'}
                   </dd>
                 </div>
               </dl>

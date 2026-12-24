@@ -2673,6 +2673,8 @@ export interface components {
             firstName?: string;
             lastName?: string;
             picture?: string;
+            /** @description IANA timezone identifier (e.g. America/Los_Angeles) */
+            zoneinfo?: string;
             tenant: string;
             roles: string[];
             permissions: string[];
@@ -2762,12 +2764,15 @@ export interface components {
             firstName?: string;
             lastName?: string;
             picture?: string;
+            zoneinfo?: string;
         };
         UserProfile: {
             name?: string;
             firstName?: string;
             lastName?: string;
             picture?: string;
+            /** @description IANA timezone identifier (e.g. America/Los_Angeles) */
+            zoneinfo?: string;
         };
         AdminUser: {
             /** Format: uuid */

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, consoleBase, unwrap } from '../api/client'
 import type { components, operations } from '../api/schema'
 import { Alert, Badge, Button, Card, Dialog, Empty, Loading, Select, Textarea } from '../components/ui'
+import { activeTimezone, detectedBrowserTimezone, formatDateTime, formatUTCISO, getTimezonePref, setTimezonePref } from '../lib/time'
 
 type Incident = components['schemas']['SecurityAlert']
 type Page = components['schemas']['SecurityAlertPage']
@@ -26,17 +27,17 @@ function investigationLink(incident: Incident) {
 function IncidentHistory({ incident }: { incident: Incident }) {
   return (
     <ol className="space-y-2 border-l-2 pl-3 text-sm wrap-anywhere">
-      <li>Created · {new Date(incident.createdAt).toLocaleString()}</li>
+      <li>Created · {formatDateTime(incident.createdAt)}</li>
       {incident.acknowledgedAt && (
         <li>
-          Acknowledged · {new Date(incident.acknowledgedAt).toLocaleString()}
+          Acknowledged · {formatDateTime(incident.acknowledgedAt)}
           {incident.acknowledgedBy && <p className="muted">By <code>{incident.acknowledgedBy}</code></p>}
           {incident.acknowledgmentNote && <p className="mt-1 whitespace-pre-wrap">{incident.acknowledgmentNote}</p>}
         </li>
       )}
       {incident.resolvedAt && (
         <li>
-          Resolved · {new Date(incident.resolvedAt).toLocaleString()}
+          Resolved · {formatDateTime(incident.resolvedAt)}
           {incident.resolvedBy && <p className="muted">By <code>{incident.resolvedBy}</code></p>}
           {incident.resolutionNote && <p className="mt-1 whitespace-pre-wrap">{incident.resolutionNote}</p>}
         </li>
@@ -139,6 +140,12 @@ export function SecurityAlerts() {
 
   const counts = page?.counts
   const actionLabel = action === 'acknowledge' ? 'Acknowledge alert' : 'Resolve alert'
+  const [tzPref, setTzPref] = useState(() => getTimezonePref())
+  const tz = tzPref === 'UTC' ? 'UTC' : tzPref === 'local' ? detectedBrowserTimezone() : tzPref || activeTimezone()
+  function toggleTz(next: 'local' | 'UTC') {
+    setTimezonePref(next)
+    setTzPref(next)
+  }
   return (
     <div className="stack">
       <div className="toolbar">
@@ -154,7 +161,13 @@ export function SecurityAlerts() {
             )
           })}
         </div>
-        <Button size="sm" variant="outline" onClick={() => { setCursors([]); setRevision((n) => n + 1); setNotice('') }}>Refresh</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="Timestamp timezone">
+            <Button size="sm" variant={tzPref !== 'UTC' ? 'default' : 'ghost'} aria-pressed={tzPref !== 'UTC'} onClick={() => toggleTz('local')}>Local</Button>
+            <Button size="sm" variant={tzPref === 'UTC' ? 'default' : 'ghost'} aria-pressed={tzPref === 'UTC'} onClick={() => toggleTz('UTC')}>UTC</Button>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => { setCursors([]); setRevision((n) => n + 1); setNotice('') }}>Refresh</Button>
+        </div>
       </div>
       <div className="grid max-w-xl gap-2 sm:grid-cols-2">
         <Select aria-label="Filter severity" value={severity} onChange={(e) => { setSeverity(e.target.value); setCursors([]) }}>
@@ -182,7 +195,7 @@ export function SecurityAlerts() {
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant={['critical', 'high'].includes(incident.severity) ? 'destructive' : 'secondary'} className="uppercase">{incident.severity}</Badge>
                   <Badge variant={incident.status === 'resolved' ? 'success' : 'default'}>{incident.status}</Badge>
-                  <time className="muted" dateTime={incident.createdAt}>{new Date(incident.createdAt).toLocaleString()}</time>
+                  <time className="muted" dateTime={incident.createdAt} title={`${formatUTCISO(incident.createdAt)} (UTC)`}>{formatDateTime(incident.createdAt, tz)}</time>
                 </div>
                 <button className="link block text-left text-sm font-semibold" onClick={() => setSelected(incident)}>{incident.title}</button>
                 {incident.summary && <p className="text-sm text-muted-foreground">{incident.summary}</p>}
