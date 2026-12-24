@@ -679,7 +679,21 @@ function Login({ config }: { config: Config }) {
     url: string
   }>()
   const [otpChallengeId, setOtpChallengeId] = useState('')
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('verified') === '1') return 'Email verified. Sign in to continue.'
+    if (params.get('password_set') === '1') return 'Password set. Sign in with your new password.'
+    return ''
+  })
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (!params.has('verified') && !params.has('password_set')) return
+    params.delete('verified')
+    params.delete('password_set')
+    const query = params.toString()
+    const path = window.location.pathname === '/login' ? '/' : window.location.pathname
+    window.history.replaceState(null, '', path + (query ? `?${query}` : '') + (window.location.hash || ''))
+  }, [])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [attempt, setAttempt] = useState(0)
