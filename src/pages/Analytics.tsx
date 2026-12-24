@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, consoleBase, unwrap } from '../api/client'
 import type { components, operations } from '../api/schema'
 import { localDateTime, rate } from '../lib/monitoring'
+import { activeTimezoneShort, formatDateTime, formatUTCISO } from '../lib/time'
 import { Alert, Badge, Button, Card, Empty, Input, Loading, Select } from '../components/ui'
 
 type Response = components['schemas']['AdminAnalyticsResponse']
@@ -239,10 +240,12 @@ export function Analytics() {
       {data?.available && (data.summary.totalEvents ?? 0) > 0 && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>
-              {new Date(data.from).toLocaleString()} – {new Date(data.to).toLocaleString()}
+            <span title={`${formatUTCISO(data.from)} – ${formatUTCISO(data.to)} (UTC)`}>
+              {formatDateTime(data.from)} – {formatDateTime(data.to)}
             </span>
-            <span>{data.freshness ? `Updated ${new Date(data.freshness).toLocaleString()}` : 'Update time unavailable'}</span>
+            <span title={data.freshness ? `${formatUTCISO(data.freshness)} (UTC)` : undefined}>
+              {data.freshness ? `Updated ${formatDateTime(data.freshness)}` : 'Update time unavailable'}
+            </span>
             <a className="link" href={auditLink()}>View matching events</a>
           </div>
           <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
@@ -254,7 +257,7 @@ export function Analytics() {
           {maxDay > 0 && (
             <Card className="p-4">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                <h2>Daily sign-ins · UTC</h2>
+                <h2>Daily sign-ins · {activeTimezoneShort()}</h2>
                 <div className="flex items-center gap-2 text-xs">
                   <span className="size-2 rounded-full bg-primary" /> Successful
                   <span className="size-2 rounded-full bg-destructive" /> Failed
