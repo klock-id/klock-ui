@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { Fragment, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import {
   AppWindow,
   ArrowLeft,
@@ -40,6 +40,7 @@ import { api, consoleBase, personalPath, RequestError, tenantSlug, tenantBase, u
 import type { components } from './api/schema'
 import { Alert, Button, Card, Dialog, Field, Input, Loading, cn } from './components/ui'
 import { Overview } from './pages/Overview'
+import { IntegrationGuide } from './pages/IntegrationGuide'
 import { ApiKeys } from './pages/ApiKeys'
 import { Features } from './pages/Features'
 import { Users } from './pages/Users'
@@ -74,7 +75,7 @@ const groupDefs = {
   authentication: { title: 'Authentication', hint: 'Sign-in methods, SSO and policies', icon: ShieldCheck },
   developers: { title: 'Developers', hint: 'API keys and webhooks', icon: Code2 },
   monitoring: { title: 'Monitoring', hint: 'Analytics, audit logs and security alerts', icon: TrendingUp },
-  settings: { title: 'Settings', hint: 'Branding, messaging and tenant capabilities', icon: Layers },
+  settings: { title: 'Settings', hint: 'Email, SMS and tenant capabilities', icon: Layers },
   personal: { title: 'Personal', hint: 'Your apps and account security', icon: UserRound },
 } as const
 type GroupKey = keyof typeof groupDefs
@@ -93,7 +94,7 @@ const pages: {
     icon: LayoutDashboard,
     view: Overview as unknown as PageView,
     group: 'top',
-    description: 'Monitor tenant activity, review recent changes and connect applications.',
+    description: 'Authentication and security overview.',
   },
   {
     key: 'organizations',
@@ -105,7 +106,7 @@ const pages: {
   },
   {
     key: 'applications',
-    title: 'Applications',
+    title: 'App integrations',
     icon: AppWindow,
     view: Clients,
     group: 'applications',
@@ -161,6 +162,14 @@ const pages: {
     description: 'Set sign-up and MFA policies, limit sessions and protect sign-in against automated attacks.',
   },
   {
+    key: 'integration-guide',
+    title: 'Integration Guide',
+    icon: Code2,
+    view: IntegrationGuide,
+    group: 'developers',
+    description: 'Connect an application, try hosted sign-in and integrate your SDK.',
+  },
+  {
     key: 'api-keys',
     title: 'API Keys',
     icon: KeyRound,
@@ -202,7 +211,7 @@ const pages: {
   },
   {
     key: 'branding',
-    title: 'Branding',
+    title: 'Email & SMS',
     icon: Bell,
     view: Notifications as unknown as PageView,
     group: 'settings',
@@ -382,10 +391,10 @@ function WorkspaceMenu({ choices }: { choices: Tenant[] }) {
       <summary className="flex h-9 cursor-pointer list-none items-center gap-2 rounded-lg border bg-card px-3 text-sm font-medium shadow-xs transition-colors hover:bg-muted [&::-webkit-details-marker]:hidden">
         <Building2 size={15} className="text-muted-foreground" />
         <span className="max-w-40 truncate">{label}</span>
-        <span className="muted hidden max-w-32 truncate font-mono sm:inline">{current?.slug || tenantSlug}</span>
+        <span className="muted hidden max-w-32 truncate font-mono 2xl:inline">{current?.slug || tenantSlug}</span>
         <ChevronsUpDown size={14} className="text-muted-foreground" />
       </summary>
-      <div className="absolute top-full left-0 z-50 mt-2 w-80 rounded-xl border bg-card p-2 shadow-xl">
+      <div className="absolute top-full left-0 z-50 mt-2 max-h-[65dvh] w-60 overflow-auto rounded-xl border bg-card p-2 shadow-xl lg:w-80">
         <p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Tenants</p>
         {choices.length === 0 ? (
           <p className="muted px-2 py-2">No other tenants available.</p>
@@ -438,8 +447,14 @@ function ScopeSwitcher({
   onSelectTenant,
   onSelectOrg,
   onManageOrganizations,
+  loading,
+  error,
+  onRetry,
 }: {
   orgs: { id: string; name: string; slug: string }[]
+  loading: boolean
+  error: boolean
+  onRetry: () => void
   orgScope: OrgScope | null
   activeOrgName: string
   delegated?: boolean
@@ -449,16 +464,25 @@ function ScopeSwitcher({
 }) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
+  const [query, setQuery] = useState('')
+  const filter = query.trim().toLowerCase()
+  const matches = open && filter
+    ? orgs.filter((org) => org.name.toLowerCase().includes(filter) || org.slug.includes(filter))
+    : orgs
 
   useEffect(() => {
     if (!open) return
+    setQuery('')
     function onPointerDown(event: globalThis.MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setOpen(false)
       }
     }
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key === 'Escape') {
+        setOpen(false)
+        containerRef.current?.querySelector('button')?.focus()
+      }
     }
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
@@ -480,29 +504,26 @@ function ScopeSwitcher({
     <div ref={containerRef} className="relative">
       <button
         type="button"
-        aria-haspopup="menu"
         aria-expanded={open}
         title={delegated ? 'Switch organization' : 'Switch between Tenant Admin and Organization Console'}
         onClick={() => setOpen((prev) => !prev)}
-        className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border bg-card px-3 text-sm font-medium shadow-xs transition-colors hover:bg-muted"
+        className="flex h-9 max-w-full cursor-pointer items-center gap-2 rounded-lg border bg-card px-3 text-sm font-medium shadow-xs transition-colors hover:bg-muted"
       >
         <Layers size={15} className="text-muted-foreground" />
         <span className="max-w-52 truncate">
-          {orgScope || delegated ? `Organization Admin · ${orgLabel}` : 'Tenant Admin'}
+          {orgScope ? orgLabel : delegated ? 'Switch organization' : 'Tenant Admin'}
         </span>
         <ChevronsUpDown size={14} className="text-muted-foreground" />
       </button>
       {open && (
         <div
-          role="menu"
-          className="absolute top-full left-0 z-50 mt-2 w-72 rounded-xl border bg-card p-2 shadow-xl"
+          className="absolute top-full left-0 z-50 mt-2 max-h-[60dvh] w-60 overflow-auto rounded-xl border bg-card p-2 shadow-xl lg:w-72"
         >
           {!delegated && (
             <>
               <p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Console scope</p>
               <button
                 type="button"
-                role="menuitem"
                 className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-muted"
                 onClick={() => {
                   setOpen(false)
@@ -516,15 +537,20 @@ function ScopeSwitcher({
             </>
           )}
           <p className="px-2 py-1 text-xs font-medium text-muted-foreground">Organizations</p>
+          {orgs.length > 0 && (
+            <Input type="search" aria-label="Find organization" placeholder="Find organization"
+              value={query} onChange={(event) => setQuery(event.target.value)} className="my-1" />
+          )}
           <div className="max-h-60 overflow-y-auto">
-            {orgs.length === 0 ? (
-              <p className="muted px-2 py-2">No organizations yet.</p>
+            {loading ? <Loading /> : error ? (
+              <Alert>Organizations unavailable. <button className="link" onClick={onRetry}>Retry</button></Alert>
+            ) : matches.length === 0 ? (
+              <p className="muted px-2 py-2">{filter ? 'No matching organizations.' : 'No organizations yet.'}</p>
             ) : (
-              orgs.map((org) => (
+              matches.map((org) => (
                 <button
                   key={org.id}
                   type="button"
-                  role="menuitem"
                   className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-muted"
                   onClick={() => {
                     setOpen(false)
@@ -547,7 +573,6 @@ function ScopeSwitcher({
               <div className="my-1.5 border-t" />
               <button
                 type="button"
-                role="menuitem"
                 className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm font-medium text-brand hover:bg-muted"
                 onClick={() => {
                   setOpen(false)
@@ -584,8 +609,8 @@ function UserMenu({
         aria-label="Account menu"
       >
         <Avatar me={me} />
-        <span className="hidden max-w-40 truncate text-sm font-medium md:inline">{me.email}</span>
-        <ChevronDown size={14} className="hidden text-muted-foreground md:inline" />
+        <span className="hidden max-w-40 truncate text-sm font-medium xl:inline">{me.email}</span>
+        <ChevronDown size={14} className="hidden text-muted-foreground xl:inline" />
       </summary>
       <div className="absolute top-full right-0 z-50 mt-2 w-64 rounded-xl border bg-card p-2 shadow-xl">
         <div className="flex items-center gap-3 rounded-lg px-2 py-2">
@@ -1272,7 +1297,7 @@ function RolePill({ admin, delegated = false }: { admin: boolean; delegated?: bo
   return (
     <span
       className={cn(
-        'inline-flex h-7 items-center rounded-full border px-2.5 text-xs font-medium',
+        'hidden h-7 items-center rounded-full border px-2.5 text-xs font-medium md:inline-flex',
         admin || delegated
           ? 'border-primary/25 bg-primary/10 text-brand'
           : 'border-border bg-muted text-muted-foreground',
@@ -1338,7 +1363,7 @@ function HelpMenu({ onOpenPalette }: { onOpenPalette: () => void }) {
         aria-expanded={open}
         title="Help and resources"
         onClick={() => setOpen((v) => !v)}
-        className="text-sm font-semibold"
+        className="hidden text-sm font-semibold sm:inline-flex"
       >
         ?
       </Button>
@@ -1494,9 +1519,10 @@ function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: 
     resolveMemberSection(location.pathname),
   )
   const [open, setOpen] = useState(false)
-  const [collapsed, setCollapsed] = useState(
+  const [prefersCollapsed, setCollapsed] = useState(
     () => localStorage.getItem('klock.sidebar.collapsed') === 'true',
   )
+  const collapsed = prefersCollapsed && !open
   const [paletteOpen, setPaletteOpen] = useState(false)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1541,7 +1567,7 @@ function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: 
   ]
   return (
     <div id="member-view" className="min-h-dvh bg-background">
-      <header className="sticky top-0 z-40 flex h-16 items-center gap-3 border-b bg-card/95 px-4 backdrop-blur md:px-6">
+      <header className="sticky top-0 z-40 flex h-16 items-center gap-1 border-b bg-card/95 px-2 backdrop-blur sm:gap-3 sm:px-4 md:px-6">
         <Button
           variant="ghost"
           size="icon"
@@ -1571,7 +1597,7 @@ function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: 
             </span>
           </>
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-0 sm:gap-2">
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
@@ -1579,8 +1605,8 @@ function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: 
             className="hidden h-9 items-center gap-2 rounded-lg border bg-background px-3 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground sm:inline-flex"
           >
             <Search size={13} />
-            <span>Search or command</span>
-            <kbd className="rounded border bg-muted px-1.5 py-0.5 text-[10px]">⌘K</kbd>
+            <span className="hidden xl:inline">Search or command</span>
+            <kbd className="hidden rounded border bg-muted px-1.5 py-0.5 text-[10px] xl:inline">⌘K</kbd>
           </button>
           <Button
             variant="ghost"
@@ -1612,7 +1638,7 @@ function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: 
         className={cn(
           'fixed top-16 bottom-0 left-0 z-30 flex w-64 flex-col border-r bg-sidebar transition-transform lg:translate-x-0',
           collapsed ? 'lg:w-16' : 'lg:w-64',
-          !open && '-translate-x-full',
+          !open && 'invisible -translate-x-full lg:visible',
         )}
         aria-label="Account navigation"
       >
@@ -1788,6 +1814,77 @@ function resolveOrgScope(pathname: string): { orgRef: string; section: OrgSectio
   return { orgRef, section }
 }
 
+function SidebarGroup({ groupKey, expanded, collapsed, current, toggle, navigate }: {
+  groupKey: GroupKey
+  expanded: boolean
+  collapsed: boolean
+  current: string
+  toggle: () => void
+  navigate: (key: string) => void
+}) {
+  const group = groupDefs[groupKey]
+  const Icon = group.icon
+  const items = pages.filter((item) => item.group === groupKey)
+  const active = items.some((item) => item.key === current)
+  const popover = useRef<HTMLDivElement>(null)
+  const flyoutId = `sidebar-${groupKey}`
+  return (
+    <div className={groupKey === 'personal' ? 'mt-auto border-t pt-2.5' : undefined}>
+      <button
+        type="button"
+        aria-expanded={collapsed ? undefined : expanded}
+        aria-label={group.title}
+        title={`${group.title}: ${group.hint}`}
+        popoverTarget={collapsed ? flyoutId : undefined}
+        onClick={(event) => {
+          if (!collapsed) return toggle()
+          const bounds = event.currentTarget.getBoundingClientRect()
+          if (popover.current) popover.current.style.top = `${Math.max(8, Math.min(bounds.top, window.innerHeight - 210))}px`
+        }}
+        className={cn(
+          'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+          collapsed && 'justify-center px-2 py-2.5',
+          active && (collapsed || !expanded) ? 'bg-primary/10 text-brand' : 'hover:bg-muted',
+        )}
+      >
+        <Icon size={collapsed ? 18 : 16} strokeWidth={1.8} className={active ? 'text-brand' : 'opacity-85'} />
+        {!collapsed && <>
+          <span className="grow truncate text-left">{group.title}</span>
+          <ChevronDown size={12} className={cn('text-muted-foreground transition-transform', !expanded && '-rotate-90')} />
+        </>}
+      </button>
+      {(collapsed || expanded) && (
+        <div
+          key={collapsed ? 'flyout' : 'inline'}
+          id={flyoutId}
+          ref={popover}
+          popover={collapsed ? 'auto' : undefined}
+          className={collapsed ? 'fixed right-auto bottom-auto left-16 m-0 max-h-[80dvh] w-60 overflow-auto rounded-xl border bg-card p-2 text-foreground shadow-xl' : ''}
+        >
+          {collapsed && <p className="px-3 py-2 text-xs font-medium text-muted-foreground">{group.title}</p>}
+          {items.map((item) => (
+            <a key={item.key}
+              href={groupKey === 'personal' ? personalPath(item.key as 'apps' | 'account') : `${consoleBase}/${item.key}`}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+                event.preventDefault()
+                if (collapsed) popover.current?.hidePopover()
+                navigate(item.key)
+              }}
+              aria-current={current === item.key ? 'page' : undefined}
+              className={cn(
+                'block truncate rounded-lg px-3 py-2 text-[13px] transition-colors',
+                !collapsed && 'ml-5 border-l pl-4',
+                current === item.key ? 'border-primary bg-primary/10 font-medium text-brand' : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+              )}
+            >{item.title}</a>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Console({
   config,
   me,
@@ -1838,11 +1935,15 @@ function Console({
     delegated ? delegatedOrgs : [],
   )
   const [scopeOrgsLoaded, setScopeOrgsLoaded] = useState(() => delegated)
+  const [scopeError, setScopeError] = useState(false)
+  const [scopeRevision, setScopeRevision] = useState(0)
+  const retryScopes = () => setScopeRevision((v) => v + 1)
   const [activeOrgName, setActiveOrgName] = useState('')
   const [open, setOpen] = useState(false)
-  const [collapsed, setCollapsed] = useState(
+  const [prefersCollapsed, setCollapsed] = useState(
     () => localStorage.getItem('klock.sidebar.collapsed') === 'true',
   )
+  const collapsed = prefersCollapsed && !open
   const [paletteOpen, setPaletteOpen] = useState(false)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1919,6 +2020,7 @@ function Console({
   }, [delegated, orgScope, scopeOrgs, page.key])
 
   useEffect(() => {
+    setScopeError(false)
     if (delegated) {
       setScopeOrgs(me.adminOrganizations ?? [])
       setScopeOrgsLoaded(true)
@@ -1928,24 +2030,29 @@ function Console({
     setScopeOrgs([])
     setScopeOrgsLoaded(false)
     setActiveOrgName('')
-    Promise.all([
-      unwrap(api.GET('/api/v1/admin/features')).catch(() => null),
-      unwrap(api.GET('/api/v1/admin/organizations', { params: { query: { summary: true } } })).catch(
-        () => [],
-      ),
-    ]).then(([featuresRes, orgs]) => {
-      if (!active) return
-      if (featuresRes) setMultiTenancy(featuresRes.features.multiTenancy !== false)
-      setScopeOrgs(orgs)
-      setScopeOrgsLoaded(true)
-    })
+    unwrap(api.GET('/api/v1/admin/features')).then((res) => {
+      if (active) setMultiTenancy(res.features.multiTenancy !== false)
+    }, () => { /* Navigation remains available if feature discovery fails. */ })
+    unwrap(api.GET('/api/v1/admin/organizations', { params: { query: { summary: true } } })).then(
+      (orgs) => {
+        if (!active) return
+        setScopeOrgs(orgs)
+        setScopeOrgsLoaded(true)
+      },
+      () => {
+        if (!active) return
+        setScopeError(true)
+        setScopeOrgsLoaded(true)
+      },
+    )
     return () => {
       active = false
     }
-  }, [delegated, tenantSlug, me.id, me.adminOrganizations])
+  }, [delegated, tenantSlug, me.id, me.adminOrganizations, scopeRevision])
 
   useEffect(() => {
     const onPop = () => {
+      setActiveOrgName('')
       const nextOrgScope = resolveOrgScope(location.pathname)
       if (delegated) {
         const raw = location.pathname.split('/').filter(Boolean).at(-1) || ''
@@ -2065,13 +2172,33 @@ function Console({
   }
 
   function toggleGroup(key: GroupKey) {
-    if (collapsed) {
-      persistCollapsed(false)
-      setOpenGroups((previous) => ({ ...previous, [key]: true }))
-      return
-    }
     setOpenGroups((previous) => ({ ...previous, [key]: !previous[key] }))
   }
+
+  function enterOrganization(org: Pick<components['schemas']['AdminOrganization'], 'id' | 'slug' | 'name'>) {
+    setScopeOrgs((current) => [...current.filter((item) => item.id !== org.id), org])
+    openOrgConsole(org.id)
+  }
+
+  const switchers = (
+    <>
+      {showTenantSwitcher && <WorkspaceMenu choices={choices} />}
+      {showScopeSwitcher && (
+        <ScopeSwitcher
+          orgs={scopeOrgs}
+          loading={!scopeOrgsLoaded}
+          error={scopeError}
+          onRetry={retryScopes}
+          orgScope={orgScope}
+          activeOrgName={resolvedOrgName}
+          delegated={delegated}
+          onSelectTenant={() => navigate('overview')}
+          onSelectOrg={(orgId) => openOrgConsole(orgId, 'overview')}
+          onManageOrganizations={() => navigate('organizations')}
+        />
+      )}
+    </>
+  )
 
   const topItems = pages.filter((item) => item.group === 'top')
   const overviewItem = topItems.find((item) => item.key === 'overview')
@@ -2142,7 +2269,7 @@ function Console({
 
   return (
     <div id="admin-view" className="min-h-dvh bg-background">
-      <header className="sticky top-0 z-40 flex h-16 items-center gap-3 border-b bg-card/95 px-4 backdrop-blur md:px-6">
+      <header className="sticky top-0 z-40 flex h-16 items-center gap-1 border-b bg-card/95 px-2 backdrop-blur sm:gap-3 sm:px-4 md:px-6">
         <Button
           variant="ghost"
           size="icon"
@@ -2170,24 +2297,11 @@ function Console({
         </a>
         {(showTenantSwitcher || showScopeSwitcher) && (
           <>
-            <span className="hidden h-6 w-px bg-border sm:block" />
-            <div className="hidden min-w-0 items-center gap-2 sm:flex">
-              {showTenantSwitcher && <WorkspaceMenu choices={choices} />}
-              {showScopeSwitcher && (
-                <ScopeSwitcher
-                  orgs={scopeOrgs}
-                  orgScope={orgScope}
-                  activeOrgName={resolvedOrgName}
-                  delegated={delegated}
-                  onSelectTenant={() => navigate('overview')}
-                  onSelectOrg={(orgId) => openOrgConsole(orgId, 'overview')}
-                  onManageOrganizations={() => navigate('organizations')}
-                />
-              )}
-            </div>
+            <span className="hidden h-6 w-px bg-border lg:block" />
+            <div className="hidden min-w-0 items-center gap-2 lg:flex">{switchers}</div>
           </>
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-0 sm:gap-2">
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
@@ -2195,8 +2309,8 @@ function Console({
             className="hidden h-9 items-center gap-2 rounded-lg border bg-background px-3 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground sm:inline-flex"
           >
             <Search size={13} />
-            <span>Search or command</span>
-            <kbd className="rounded border bg-muted px-1.5 py-0.5 text-[10px]">⌘K</kbd>
+            <span className="hidden xl:inline">Search or command</span>
+            <kbd className="hidden rounded border bg-muted px-1.5 py-0.5 text-[10px] xl:inline">⌘K</kbd>
           </button>
           <Button
             variant="ghost"
@@ -2233,7 +2347,7 @@ function Console({
         className={cn(
           'fixed top-16 bottom-0 left-0 z-30 flex w-64 flex-col border-r bg-sidebar transition-transform lg:translate-x-0',
           collapsed ? 'lg:w-16' : 'lg:w-64',
-          !open && '-translate-x-full',
+          !open && 'invisible -translate-x-full lg:visible',
         )}
         aria-label="Administration navigation"
       >
@@ -2266,6 +2380,9 @@ function Console({
             <X size={16} />
           </Button>
         </div>
+        {open && (showTenantSwitcher || showScopeSwitcher) && (
+          <div className="grid gap-2 border-b p-2 lg:hidden">{switchers}</div>
+        )}
         <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-3 py-3.5">
           {orgScope || delegated ? (
             <>
@@ -2311,271 +2428,19 @@ function Console({
                   )
                 })}
               </div>
-              {(() => {
-                const personalGroup = groupDefs.personal
-                const PersonalIcon = personalGroup.icon
-                const personalItems = pages.filter((item) => item.group === 'personal')
-                const personalActive = !orgScope && personalItems.some((item) => item.key === page.key)
-                const personalExpanded = Boolean(openGroups.personal)
-                return (
-                  <div className="mt-auto flex flex-col gap-0.5 border-t pt-2.5">
-                    {collapsed ? (
-                      <button
-                        type="button"
-                        title={personalGroup.title}
-                        aria-label={personalGroup.title}
-                        onClick={() => toggleGroup('personal')}
-                        className={cn(
-                          'flex w-full items-center justify-center rounded-lg px-2 py-2.5 text-sm transition-colors',
-                          personalActive ? 'bg-primary/10 text-brand' : 'text-foreground/70 hover:bg-muted',
-                        )}
-                      >
-                        <PersonalIcon size={18} strokeWidth={1.8} />
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          aria-expanded={personalExpanded}
-                          onClick={() => toggleGroup('personal')}
-                          className={cn(
-                            'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-normal transition-colors',
-                            personalActive && !personalExpanded
-                              ? 'bg-primary/10 font-medium text-brand'
-                              : 'text-foreground hover:bg-muted',
-                          )}
-                          title={`${personalGroup.title}: ${personalGroup.hint}`}
-                        >
-                          <PersonalIcon
-                            size={16}
-                            strokeWidth={1.8}
-                            className={cn('shrink-0', personalActive ? 'text-brand' : 'opacity-85')}
-                          />
-                          <span className="grow truncate text-left">{personalGroup.title}</span>
-                          <ChevronDown
-                            size={12}
-                            className={cn(
-                              'ml-auto shrink-0 text-muted-foreground transition-transform',
-                              !personalExpanded && '-rotate-90',
-                            )}
-                          />
-                        </button>
-                        {personalExpanded && (
-                          <div className="flex flex-col gap-0.5">
-                            {personalItems.map((item) => {
-                              const active = !orgScope && page.key === item.key
-                              const href =
-                                item.key === 'apps' || item.key === 'account'
-                                  ? personalPath(item.key)
-                                  : `${consoleBase}/${item.key}`
-                              return (
-                                <a
-                                  key={item.key}
-                                  href={href}
-                                  onClick={(event) => {
-                                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-                                    event.preventDefault()
-                                    navigate(item.key)
-                                  }}
-                                  aria-current={active ? 'page' : undefined}
-                                  className={cn(
-                                    "relative ml-2.5 flex items-center rounded-lg py-1.5 pr-2.5 pl-7 text-[13px] font-normal transition-colors before:content-[''] before:absolute before:left-2.5",
-                                    active
-                                      ? 'bg-primary/10 font-medium text-brand before:inset-y-1.5 before:w-0.5 before:rounded-full before:bg-primary'
-                                      : 'text-muted-foreground hover:bg-muted hover:text-foreground before:-top-px before:-bottom-px before:w-px before:bg-border',
-                                  )}
-                                >
-                                  <span className="truncate">{item.title}</span>
-                                </a>
-                              )
-                            })}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )
-              })()}
             </>
           ) : (
             <>
               {overviewItem && renderTopItem(overviewItem)}
-              {(Object.keys(groupDefs) as GroupKey[])
-                .filter((key) => key !== 'personal')
-                .map((key) => {
-                  const group = groupDefs[key]
-                  const GroupIcon = group.icon
-                  const items = pages.filter((item) => item.group === key)
-                  const active = items.some((item) => item.key === page.key)
-                  const expanded = Boolean(openGroups[key])
-                  return (
-                    <Fragment key={key}>
-                      {collapsed ? (
-                        <button
-                          type="button"
-                          title={group.title}
-                          aria-label={group.title}
-                          onClick={() => toggleGroup(key)}
-                          className={cn(
-                            'flex w-full items-center justify-center rounded-lg px-2 py-2.5 text-sm transition-colors',
-                            active ? 'bg-primary/10 text-brand' : 'text-foreground/70 hover:bg-muted',
-                          )}
-                        >
-                          <GroupIcon size={18} strokeWidth={1.8} />
-                        </button>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            aria-expanded={expanded}
-                            onClick={() => toggleGroup(key)}
-                            className={cn(
-                              'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-normal transition-colors',
-                              active && !expanded
-                                ? 'bg-primary/10 font-medium text-brand'
-                                : 'text-foreground hover:bg-muted',
-                            )}
-                            title={`${group.title}: ${group.hint}`}
-                          >
-                            <GroupIcon
-                              size={16}
-                              strokeWidth={1.8}
-                              className={cn('shrink-0', active ? 'text-brand' : 'opacity-85')}
-                            />
-                            <span className="grow truncate text-left">{group.title}</span>
-                            <ChevronDown
-                              size={12}
-                              className={cn(
-                                'ml-auto shrink-0 text-muted-foreground transition-transform',
-                                !expanded && '-rotate-90',
-                              )}
-                            />
-                          </button>
-                          {expanded && (
-                            <div className="flex flex-col gap-0.5">
-                              {items.map((item) => {
-                                const activeItem = page.key === item.key
-                                return (
-                                  <a
-                                    key={item.key}
-                                    href={`${consoleBase}/${item.key}`}
-                                    onClick={(event) => {
-                                      if (
-                                        event.metaKey ||
-                                        event.ctrlKey ||
-                                        event.shiftKey ||
-                                        event.altKey
-                                      )
-                                        return
-                                      event.preventDefault()
-                                      navigate(item.key)
-                                    }}
-                                    aria-current={activeItem ? 'page' : undefined}
-                                    className={cn(
-                                      "relative ml-2.5 flex items-center rounded-lg py-1.5 pr-2.5 pl-7 text-[13px] font-normal transition-colors before:content-[''] before:absolute before:left-2.5",
-                                      activeItem
-                                        ? 'bg-primary/10 font-medium text-brand before:inset-y-1.5 before:w-0.5 before:rounded-full before:bg-primary'
-                                        : 'text-muted-foreground hover:bg-muted hover:text-foreground before:-top-px before:-bottom-px before:w-px before:bg-border',
-                                    )}
-                                  >
-                                    <span className="truncate">{item.title}</span>
-                                  </a>
-                                )
-                              })}
-                            </div>
-                          )}
-                        </>
-                      )}
-                      {key === 'applications' && orgsItem && renderTopItem(orgsItem)}
-                    </Fragment>
-                  )
-                })}
-              {(() => {
-                const personalGroup = groupDefs.personal
-                const PersonalIcon = personalGroup.icon
-                const personalItems = pages.filter((item) => item.group === 'personal')
-                const personalActive = personalItems.some((item) => item.key === page.key)
-                const personalExpanded = Boolean(openGroups.personal)
-                return (
-                  <div className="mt-auto flex flex-col gap-0.5 border-t pt-2.5">
-                    {collapsed ? (
-                      <button
-                        type="button"
-                        title={personalGroup.title}
-                        aria-label={personalGroup.title}
-                        onClick={() => toggleGroup('personal')}
-                        className={cn(
-                          'flex w-full items-center justify-center rounded-lg px-2 py-2.5 text-sm transition-colors',
-                          personalActive ? 'bg-primary/10 text-brand' : 'text-foreground/70 hover:bg-muted',
-                        )}
-                      >
-                        <PersonalIcon size={18} strokeWidth={1.8} />
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          aria-expanded={personalExpanded}
-                          onClick={() => toggleGroup('personal')}
-                          className={cn(
-                            'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-normal transition-colors',
-                            personalActive && !personalExpanded
-                              ? 'bg-primary/10 font-medium text-brand'
-                              : 'text-foreground hover:bg-muted',
-                          )}
-                          title={`${personalGroup.title}: ${personalGroup.hint}`}
-                        >
-                          <PersonalIcon
-                            size={16}
-                            strokeWidth={1.8}
-                            className={cn('shrink-0', personalActive ? 'text-brand' : 'opacity-85')}
-                          />
-                          <span className="grow truncate text-left">{personalGroup.title}</span>
-                          <ChevronDown
-                            size={12}
-                            className={cn(
-                              'ml-auto shrink-0 text-muted-foreground transition-transform',
-                              !personalExpanded && '-rotate-90',
-                            )}
-                          />
-                        </button>
-                        {personalExpanded && (
-                          <div className="flex flex-col gap-0.5">
-                            {personalItems.map((item) => {
-                              const active = page.key === item.key
-                              const href =
-                                item.key === 'apps' || item.key === 'account'
-                                  ? personalPath(item.key)
-                                  : `${consoleBase}/${item.key}`
-                              return (
-                                <a
-                                  key={item.key}
-                                  href={href}
-                                  onClick={(event) => {
-                                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-                                    event.preventDefault()
-                                    navigate(item.key)
-                                  }}
-                                  aria-current={active ? 'page' : undefined}
-                                  className={cn(
-                                    "relative ml-2.5 flex items-center rounded-lg py-1.5 pr-2.5 pl-7 text-[13px] font-normal transition-colors before:content-[''] before:absolute before:left-2.5",
-                                    active
-                                      ? 'bg-primary/10 font-medium text-brand before:inset-y-1.5 before:w-0.5 before:rounded-full before:bg-primary'
-                                      : 'text-muted-foreground hover:bg-muted hover:text-foreground before:-top-px before:-bottom-px before:w-px before:bg-border',
-                                  )}
-                                >
-                                  <span className="truncate">{item.title}</span>
-                                </a>
-                              )
-                            })}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )
-              })()}
+              {orgsItem && renderTopItem(orgsItem)}
             </>
+          )}
+          {(Object.keys(groupDefs) as GroupKey[]).map((key) =>
+            (!(orgScope || delegated) || key === 'personal') && (
+              <SidebarGroup key={key} groupKey={key} current={orgScope ? '' : page.key}
+                collapsed={collapsed} expanded={openGroups[key]} toggle={() => toggleGroup(key)}
+                navigate={navigate} />
+            )
           )}
         </nav>
       </aside>
@@ -2621,6 +2486,8 @@ function Console({
                 />
               ) : !scopeOrgsLoaded ? (
                 <Loading />
+              ) : scopeError ? (
+                <Alert>Organizations unavailable. <button className="link" onClick={retryScopes}>Retry</button></Alert>
               ) : (
                 <Alert>Organization not found in this tenant.</Alert>
               )}
@@ -2641,13 +2508,18 @@ function Console({
               {isAccount ? (
                 <Account me={me} onSessionChange={onSessionChange} />
               ) : page.key === 'overview' ? (
-                <Overview config={config} me={me} choices={choices} navigate={navigate} />
+                <Overview config={config} me={me} choices={choices} navigate={navigate}
+                  organizations={scopeOrgsLoaded && !scopeError ? scopeOrgs : undefined}
+                  organizationError={scopeError} retryScopes={retryScopes} />
               ) : page.key === 'organizations' ? (
-                <Organizations onOpenOrgConsole={openOrgConsole} />
+                <Organizations onOpenOrgConsole={(id, section) => {
+                  if (!findOrg(scopeOrgs, id)) retryScopes()
+                  openOrgConsole(id, section)
+                }} onOrganizationCreated={enterOrganization} />
               ) : page.key === 'users' ? (
                 <Users navigate={navigate} onOpenOrgConsole={openOrgConsole} />
               ) : page.key === 'apps' ? (
-                <MyApps userId={me.id} admin onOpenClients={() => navigate('applications')} />
+                <MyApps userId={me.id} admin={admin} onOpenClients={() => navigate('applications')} />
               ) : (
                 <Page navigate={navigate} issuer={issuer} />
               )}
