@@ -25,6 +25,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { api, consoleBase, tenantBase, unwrap, useLoad } from '../api/client'
+import { HostedSignIn } from '../components/HostedSignIn'
 import type { components } from '../api/schema'
 import {
   ACCESS_POLICIES,
@@ -1787,28 +1788,6 @@ function LoginBrandingPreview({
   )
 }
 
-async function openTestSignIn(client: Client, issuer: string): Promise<string> {
-  const redirect = client.redirectUris?.[0]
-  if (!redirect) {
-    return 'Add a redirect URI before testing sign-in.'
-  }
-  const url = new URL(`${issuer}/oauth2/authorize`)
-  url.searchParams.set('response_type', 'code')
-  url.searchParams.set('client_id', client.clientId)
-  url.searchParams.set('redirect_uri', redirect)
-  url.searchParams.set('scope', (client.scopes ?? ['openid']).join(' '))
-  url.searchParams.set('state', crypto.randomUUID())
-  const requirePkce = client.confidential === false || client.requirePkce !== false
-  if (requirePkce) {
-    const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)))
-    sessionStorage.setItem(`klock_pkce_${client.clientId}`, verifier)
-    url.searchParams.set('code_challenge', await pkceChallenge(verifier))
-    url.searchParams.set('code_challenge_method', 'S256')
-  }
-  window.open(url.toString(), '_blank', 'noopener,noreferrer')
-  return 'Authorization request opened in a new tab. Complete sign-in at your redirect URI.'
-}
-
 function AssignedAccessPicker({
   selectedRoles,
   selectedUsers,
@@ -2253,7 +2232,6 @@ function ClientDetail({
   const [appDirty, setAppDirty] = useState(false)
   const [error, setError] = useState('')
   const [savedMsg, setSavedMsg] = useState('')
-  const [testSignInStatus, setTestSignInStatus] = useState('')
   const [copiedIdBadge, setCopiedIdBadge] = useState(false)
 
   function switchTab(next: ClientDetailTab) {
@@ -3365,19 +3343,7 @@ function ClientDetail({
                 </details>
               ))}
             </div>
-            {code && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void openTestSignIn(client, issuer).then(setTestSignInStatus)}
-                >
-                  Test sign-in
-                </Button>
-                {testSignInStatus && <span className="muted text-xs">{testSignInStatus}</span>}
-              </div>
-            )}
+            {code && <HostedSignIn client={client} issuer={issuer} />}
           </Card>
         </div>
       )}
@@ -4045,19 +4011,6 @@ function CopyValue({ label, value }: { label: string; value: string }) {
   )
 }
 
-function base64Url(bytes: Uint8Array) {
-  let binary = ''
-  bytes.forEach((byte) => {
-    binary += String.fromCharCode(byte)
-  })
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
-}
-
-async function pkceChallenge(verifier: string) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
-  return base64Url(new Uint8Array(digest))
-}
-
 function buildClientExamples(client: Client, preset: PresetKey, issuer: string) {
   const primary = buildCreatedSnippet(client, preset, issuer)
   const clientId = client.clientId || 'your-client-id'
@@ -4339,15 +4292,14 @@ authUrl.searchParams.set('scope', ${JSON.stringify(scopes)});`
 
 function ClientCreatedCard({
   created,
+  issuer,
   onDismiss,
 }: {
   created: { client: Client; secret?: string; preset: PresetKey }
+  issuer: string
   onDismiss: () => void
 }) {
-  const issuer = location.origin + tenantBase
   const examples = buildClientExamples(created.client, created.preset, issuer)
-  const interactive = (created.client.grantTypes ?? []).includes('authorization_code')
-  const [testStatus, setTestStatus] = useState('')
   return (
     <Card className="stack border-emerald-500/30 bg-emerald-500/5 p-4">
       <div className="flex items-center justify-between gap-2">
@@ -4385,19 +4337,7 @@ function ClientCreatedCard({
           ))}
         </div>
       </div>
-      {interactive && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void openTestSignIn(created.client, issuer).then(setTestStatus)}
-          >
-            Test sign-in
-          </Button>
-          {testStatus && <span className="muted text-xs">{testStatus}</span>}
-        </div>
-      )}
+      <HostedSignIn client={created.client} issuer={issuer} />
     </Card>
   )
 }
@@ -5419,7 +5359,7 @@ export function Clients({ issuer: propIssuer }: { issuer?: string } = {}) {
       {selectedClient ? (
         <>
           {createdClient && (
-            <ClientCreatedCard created={createdClient} onDismiss={() => setCreatedClient(undefined)} />
+            <ClientCreatedCard created={createdClient} issuer={issuer} onDismiss={() => setCreatedClient(undefined)} />
           )}
           <ClientDetail
             key={selectedClient.id}
@@ -5482,7 +5422,7 @@ export function Clients({ issuer: propIssuer }: { issuer?: string } = {}) {
           </div>
 
           {createdClient && (
-            <ClientCreatedCard created={createdClient} onDismiss={() => setCreatedClient(undefined)} />
+            <ClientCreatedCard created={createdClient} issuer={issuer} onDismiss={() => setCreatedClient(undefined)} />
           )}
 
           {subtab === 'discovery' ? (
