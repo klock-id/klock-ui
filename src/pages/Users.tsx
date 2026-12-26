@@ -1,8 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import * as Drawer from '@radix-ui/react-dialog'
 import {
   Building2,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   ExternalLink,
   History,
@@ -10,6 +12,7 @@ import {
   Lock,
   Monitor,
   Plus,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -18,7 +21,8 @@ import {
   X,
 } from 'lucide-react'
 import { api, consoleBase, unwrap, useLoad } from '../api/client'
-import type { components } from '../api/schema'
+import type { components, operations } from '../api/schema'
+import { ImportUsersDialog } from './DirectoryImport'
 import type { OrgSection } from './OrganizationConsole'
 import {
   Alert,
@@ -38,10 +42,65 @@ type User = components['schemas']['AdminUser']
 type UserDetail = components['schemas']['AdminUserDetail']
 type Role = components['schemas']['AdminRole']
 type Patch = components['schemas']['UserPatch']
-type ImportItem = components['schemas']['UserImportItem']
-type ImportResult = components['schemas']['UserImportResult']['results'][number]
+type DirectoryQuery = NonNullable<operations['listDirectory']['parameters']['query']>
 type DrawerTab = 'profile' | 'organizations' | 'security' | 'activity'
-type Selection = { user: User; mode: 'status' | 'resetMfa' | 'delete' }
+type StatusChange = { users: User[]; banned: boolean }
+type Selection = { user: User; mode: 'resetMfa' | 'delete' }
+
+const pageSizes = [10, 25, 50, 100]
+
+function directoryQuery(params: URLSearchParams) {
+  const page = Number(params.get('page'))
+  const size = Number(params.get('pageSize'))
+  const mfa = params.get('mfa')
+  const status = params.get('status')
+  return {
+    search: params.get('search')?.trim() || undefined,
+    roleId: params.get('roleId') || undefined,
+    organizationId: params.get('organizationId') || undefined,
+    status: status === 'active' || status === 'banned' ? status : undefined,
+    mfa: mfa === 'enrolled' || mfa === 'not_enrolled' ? mfa : undefined,
+    page: Number.isSafeInteger(page) && page > 0 ? page : 1,
+    pageSize: Number.isInteger(size) && size > 0 && size <= 100 ? size : 25,
+  } satisfies DirectoryQuery
+}
+
+function userName(user: User) {
+  const { name, firstName, lastName } = user.publicMetadata
+  if (typeof name === 'string' && name.trim()) return name.trim()
+  return [firstName, lastName].filter((value) => typeof value === 'string').join(' ').trim()
+}
+
+function UserAvatar({ user, name }: { user: User; name: string }) {
+  const [failed, setFailed] = useState<string>()
+  const picture = user.publicMetadata.picture
+  let src = ''
+  if (picture !== failed && typeof picture === 'string' && picture.length <= 2048) {
+    try {
+      const url = new URL(picture)
+      if (url.protocol === 'https:' && url.hostname && !url.username && !url.password) src = url.href
+    } catch {
+      // Public metadata can contain arbitrary values. Fall back to initials.
+    }
+  }
+  const parts = (name || user.email).split(/\s+/, 2)
+  return (
+    <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-primary/10 text-xs font-semibold text-brand">
+      {src ? (
+        <img
+          src={src}
+          alt=""
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          className="size-full object-cover"
+          onError={() => { if (typeof picture === 'string') setFailed(picture) }}
+        />
+      ) : (
+        (parts.length > 1 ? parts[0][0] + parts[1][0] : parts[0].slice(0, 2)).toUpperCase()
+      )}
+    </span>
+  )
+}
 
 const DRAWER_TABS: { key: DrawerTab; label: string }[] = [
   { key: 'profile', label: 'Profile' },
@@ -50,8 +109,7 @@ const DRAWER_TABS: { key: DrawerTab; label: string }[] = [
   { key: 'activity', label: 'Recent Activity' },
 ]
 
-function readUserDrawerFromSearch(search: string): { userId: string; tab: DrawerTab } | null {
-  const params = new URLSearchParams(search)
+function readUserDrawerFromSearch(params: URLSearchParams): { userId: string; tab: DrawerTab } | null {
   const userId = params.get('user')
   if (!userId) return null
   const rawTab = params.get('tab')
@@ -71,301 +129,411 @@ export function Users({
   navigate?: (key: string) => void
   onOpenOrgConsole?: (orgId: string, section?: OrgSection) => void
 } = {}) {
-  const [query, setQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState('all')
-  const [roleFilter, setRoleFilter] = useState('all')
-  const [mfaFilter, setMfaFilter] = useState('all')
-  const [drawerState, setDrawerState] = useState<{ userId: string; tab: DrawerTab } | null>(() =>
-    readUserDrawerFromSearch(location.search),
-  )
+  const [params, setParams] = useState(() => new URLSearchParams(location.search))
+  const query = useMemo(() => directoryQuery(params), [params])
+  const [search, setSearch] = useState(query.search ?? '')
+  const drawer = readUserDrawerFromSearch(params)
   const [selected, setSelected] = useState<Selection>()
+  const [statusChange, setStatusChange] = useState<StatusChange>()
   const [importing, setImporting] = useState(false)
   const [creating, setCreating] = useState(false)
-  const { data, error, loading, reload } = useLoad(() =>
-    Promise.all([
-      unwrap(api.GET('/api/v1/admin/users')),
-      unwrap(api.GET('/api/v1/admin/roles')),
-      unwrap(api.GET('/auth/session/me')),
-    ]),
+  const [revision, setRevision] = useState(0)
+  const [drawerRevision, setDrawerRevision] = useState(0)
+  const reload = () => setRevision((current) => current + 1)
+  const context = useLoad(() =>
+    Promise.all([unwrap(api.GET('/api/v1/admin/roles')), unwrap(api.GET('/auth/session/me'))]),
   )
-  const [users, roles, me] = data ?? [[], [], undefined]
+  const organizations = useLoad(() =>
+    unwrap(api.GET('/api/v1/admin/organizations', { params: { query: { summary: true } } })),
+  )
+  const [roles, me] = context.data ?? [[], undefined]
+  const filtered = !!(query.search || query.status || query.roleId || query.organizationId || query.mfa)
+  const pending = search.trim() !== (query.search ?? '')
 
   useEffect(() => {
-    const onPop = () => {
-      setDrawerState(readUserDrawerFromSearch(location.search))
+    const restore = () => {
+      const next = new URLSearchParams(location.search)
+      setParams(next)
+      setSearch(next.get('search')?.trim() ?? '')
+      setSelected(undefined)
+      setCreating(false)
+      setImporting(false)
+      setStatusChange(undefined)
     }
-    window.addEventListener('popstate', onPop)
-    return () => window.removeEventListener('popstate', onPop)
+    window.addEventListener('popstate', restore)
+    return () => window.removeEventListener('popstate', restore)
   }, [])
 
-  function openUserDrawer(userId: string, tab: DrawerTab = 'profile') {
-    const params = new URLSearchParams(location.search)
-    params.set('user', userId)
-    params.set('tab', tab)
-    params.delete('view')
-    history.pushState(null, '', `${location.pathname}?${params.toString()}`)
-    setDrawerState({ userId, tab })
+  function navigate(next: URLSearchParams, replace = false, state = history.state) {
+    const url = new URL(location.href)
+    url.search = next.toString()
+    if (url.href !== location.href) {
+      if (replace) history.replaceState(state, '', url)
+      else history.pushState(state, '', url)
+    }
+    setParams(next)
+    setSearch(next.get('search') ?? '')
   }
 
-  function switchDrawerTab(tab: DrawerTab) {
-    if (!drawerState) return
-    const params = new URLSearchParams(location.search)
-    params.set('user', drawerState.userId)
-    params.set('tab', tab)
-    params.delete('view')
-    history.replaceState(null, '', `${location.pathname}?${params.toString()}`)
-    setDrawerState({ userId: drawerState.userId, tab })
+  function apply(changes: DirectoryQuery) {
+    const next = new URLSearchParams(params)
+    const values = { search: search.trim(), page: 1, ...changes }
+    for (const [key, value] of Object.entries(values)) {
+      if (!value || (key === 'page' && value === 1) || (key === 'pageSize' && value === 25)) next.delete(key)
+      else next.set(key, String(value))
+    }
+    navigate(next)
+  }
+
+  useEffect(() => {
+    if (!pending) return
+    const timer = window.setTimeout(() => apply({}), 350)
+    return () => window.clearTimeout(timer)
+  }, [search, params])
+
+  function clearFilters() {
+    apply({ search: '', roleId: '', organizationId: '', status: '', mfa: undefined })
+  }
+
+  function openDrawer(userId: string, tab: DrawerTab = 'profile') {
+    const next = new URLSearchParams(params)
+    next.set('user', userId)
+    next.set('tab', tab)
+    next.delete('view')
+    navigate(next, !!drawer, drawer ? history.state : { ...history.state, directoryDrawer: true })
   }
 
   function closeDrawer() {
-    const params = new URLSearchParams(location.search)
-    params.delete('user')
-    params.delete('tab')
-    params.delete('view')
-    history.replaceState(null, '', `${location.pathname}${params.size ? `?${params.toString()}` : ''}`)
-    setDrawerState(null)
+    if (history.state?.directoryDrawer) {
+      history.back()
+      return
+    }
+    const next = new URLSearchParams(params)
+    next.delete('user')
+    next.delete('tab')
+    next.delete('view')
+    navigate(next, true)
   }
-
-  const roleNames = new Map(roles.map((role) => [role.id, role.name]))
-  const filter = query.trim().toLowerCase()
-  const visible = users.filter((user) => {
-    if (filter && !user.email.toLowerCase().includes(filter) && !user.id.includes(filter)) return false
-    if (statusFilter !== 'all' && user.status !== statusFilter) return false
-    if (roleFilter !== 'all' && !user.roleIds.includes(roleFilter)) return false
-    if (mfaFilter === 'enrolled' && !user.mfaEnrolled) return false
-    if (mfaFilter === 'none' && user.mfaEnrolled) return false
-    return true
-  })
-  const close = () => setSelected(undefined)
 
   return (
     <div className="stack">
       <div className="toolbar">
-        <div className="flex flex-1 flex-wrap items-center gap-2">
+        <div className="relative min-w-0 basis-full sm:max-w-md sm:flex-1">
+          <Search size={16} aria-hidden className="absolute top-2.5 left-3 text-muted-foreground" />
           <Input
             type="search"
             aria-label="Search users"
             placeholder="Search by email or user ID"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="w-full max-w-xs"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter' && pending) apply({}) }}
+            className="pl-9"
           />
-          <Select
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="w-auto min-w-28"
-          >
-            <option value="all">All statuses</option>
-            <option value="active">Active</option>
-            <option value="banned">Banned</option>
-          </Select>
-          <Select
-            aria-label="Filter by role"
-            value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value)}
-            className="w-auto min-w-32"
-          >
-            <option value="all">All roles</option>
-            {roles.map((role) => (
-              <option key={role.id} value={role.id}>
-                {role.name}
-              </option>
-            ))}
-          </Select>
-          <Select
-            aria-label="Filter by MFA"
-            value={mfaFilter}
-            onChange={(e) => setMfaFilter(e.target.value)}
-            className="w-auto min-w-28"
-          >
-            <option value="all">Any MFA</option>
-            <option value="enrolled">MFA enrolled</option>
-            <option value="none">No MFA</option>
-          </Select>
-          {data && (
-            <span className="muted">
-              {visible.length} of {users.length} users
-            </span>
-          )}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button onClick={() => setCreating(true)}>
-            <Plus size={15} /> Create user
+          <Button disabled={!me} onClick={() => setCreating(true)}>
+            <Plus /> Create user
           </Button>
           <Button variant="outline" onClick={() => setImporting(true)}>
-            <Upload size={15} /> Import users
+            <Upload /> Import users
           </Button>
         </div>
       </div>
-      {error && (
+      <div className="grid grid-cols-2 items-end gap-2 md:grid-cols-4 xl:grid-cols-[1fr_1.2fr_1.5fr_1fr_auto]">
+        <Field label="Status">
+          <Select value={query.status ?? ''} onChange={(e) => apply({ status: e.target.value })}>
+            <option value="">All statuses</option>
+            <option value="active">Active</option>
+            <option value="banned">Suspended</option>
+          </Select>
+        </Field>
+        <Field label="Tenant role">
+          <Select disabled={!context.data} value={query.roleId ?? ''} onChange={(e) => apply({ roleId: e.target.value })}>
+            <option value="">All tenant roles</option>
+            {query.roleId && !roles.some((role) => role.id === query.roleId) && <option value={query.roleId}>{query.roleId}</option>}
+            {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Organization">
+          <Select
+            disabled={!organizations.data && !query.organizationId}
+            value={query.organizationId ?? ''}
+            onChange={(e) => apply({ organizationId: e.target.value })}
+          >
+            <option value="">All organizations</option>
+            {query.organizationId && !organizations.data?.some((org) => org.id === query.organizationId) && (
+              <option value={query.organizationId}>{query.organizationId}</option>
+            )}
+            {organizations.data?.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="MFA">
+          <Select value={query.mfa ?? ''} onChange={(e) => apply({ mfa: e.target.value as DirectoryQuery['mfa'] || undefined })}>
+            <option value="">Any MFA</option>
+            <option value="enrolled">Enrolled</option>
+            <option value="not_enrolled">Not enrolled</option>
+          </Select>
+        </Field>
+        {(filtered || pending) && <Button variant="ghost" onClick={clearFilters}><X /> Clear filters</Button>}
+      </div>
+      {organizations.error && (
         <Alert>
-          {error}{' '}
-          <button className="link" onClick={reload}>
-            Retry
-          </button>
+          <span>Organization filter unavailable: {organizations.error} <button className="link" onClick={organizations.reload}>Retry</button></span>
         </Alert>
       )}
-      {loading && <Loading />}
-      {data && (
-        <Card>
-          {visible.length === 0 ? (
-            <Empty
-              title={filter ? 'No matching users' : 'No users yet'}
-              description={
-                filter ? 'Try another email or user ID.' : 'Accounts appear here when users sign up.'
-              }
-            />
-          ) : (
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>User</th>
-                    <th>Status</th>
-                    <th>MFA</th>
-                    <th>Tenant roles</th>
-                    <th>Joined</th>
-                    <th className="text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map((user) => {
-                    const self = user.id === me?.id
-                    return (
-                      <tr key={user.id}>
-                        <td>
-                          <button
-                            className="link text-left"
-                            onClick={() => openUserDrawer(user.id, 'profile')}
-                          >
-                            {user.email}
-                          </button>
-                          {self && <span className="muted"> (you)</span>}
-                          <div className="muted mt-1 flex items-center gap-1">
-                            {user.emailVerified && <ShieldCheck size={13} />}
-                            {user.emailVerified ? 'Verified' : 'Unverified'}
-                          </div>
-                        </td>
-                        <td>
-                          <Badge variant={user.status === 'active' ? 'success' : 'destructive'}>
-                            {user.status}
-                          </Badge>
-                        </td>
-                        <td>
-                          {user.mfaEnrolled ? (
-                            <Badge variant="success">
-                              {user.mfaMethods?.length ? user.mfaMethods.join(', ') : 'Enrolled'}
-                            </Badge>
-                          ) : (
-                            <span className="muted">Not enrolled</span>
-                          )}
-                        </td>
-                        <td>
-                          <div className="flex flex-wrap gap-1">
-                            {user.roleIds.length ? (
-                              user.roleIds.map((id) => (
-                                <Badge key={id} variant="secondary">
-                                  {roleNames.get(id) ?? id}
-                                </Badge>
-                              ))
-                            ) : (
-                              <span className="muted">None</span>
-                            )}
-                          </div>
-                        </td>
-                        <td>{new Date(user.createdAt).toLocaleDateString()}</td>
-                        <td>
-                          <div className="flex justify-end gap-1">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => openUserDrawer(user.id, 'profile')}
-                            >
-                              Inspect
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => openUserDrawer(user.id, 'security')}
-                            >
-                              <Monitor size={15} /> Sessions
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="Reset MFA factors"
-                              onClick={() => setSelected({ user, mode: 'resetMfa' })}
-                            >
-                              <KeyRound size={15} /> Reset MFA
-                            </Button>
-                            {!self && (
-                              <>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => setSelected({ user, mode: 'status' })}
-                                >
-                                  {user.status === 'active' ? 'Ban' : 'Unban'}
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  aria-label={`Delete ${user.email}`}
-                                  title="Delete user"
-                                  onClick={() => setSelected({ user, mode: 'delete' })}
-                                >
-                                  <Trash2 size={15} />
-                                </Button>
-                              </>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
+      {context.error && (
+        <Alert><span>{context.error} <button className="link" onClick={context.reload}>Retry</button></span></Alert>
       )}
-      {drawerState && (
-        <UserIdentityDrawer
-          userId={drawerState.userId}
-          tab={drawerState.tab}
+      {pending ? <Loading /> : !context.error && (
+        <DirectoryResults
+          key={`${revision}:${JSON.stringify(query)}`}
+          query={query}
           roles={roles}
           currentAdminId={me?.id}
-          onTabChange={switchDrawerTab}
-          onClose={closeDrawer}
-          onOpenOrgConsole={(orgId, section = 'overview') => {
-            closeDrawer()
-            onOpenOrgConsole?.(orgId, section)
-          }}
-          onMutated={reload}
-          onRequestDangerAction={(user, mode) => setSelected({ user, mode })}
+          clearFilters={filtered ? clearFilters : undefined}
+          apply={apply}
+          openDrawer={openDrawer}
+          changeStatus={setStatusChange}
         />
       )}
-      {selected &&
-        (selected.mode === 'resetMfa' || selected.mode === 'delete' ? (
-          <UserDangerAction
-            user={selected.user}
-            mode={selected.mode}
-            close={close}
-            reload={reload}
-          />
-        ) : (
-          <UserBanDialog
-            user={selected.user}
-            close={close}
-            reload={reload}
-          />
-        ))}
-      {importing && <ImportUsersDialog close={() => setImporting(false)} reload={reload} />}
-      {creating && (
-        <CreateUserDialog roles={roles} close={() => setCreating(false)} reload={reload} />
+      {drawer && me && (
+        <UserIdentityDrawer
+          key={drawer.userId}
+          userId={drawer.userId}
+          revision={drawerRevision}
+          tab={drawer.tab}
+          roles={roles}
+          currentAdminId={me.id}
+          onTabChange={(tab) => openDrawer(drawer.userId, tab)}
+          onClose={closeDrawer}
+          onOpenOrgConsole={onOpenOrgConsole}
+          onMutated={reload}
+          onRequestDangerAction={(user, mode) => {
+            if (mode === 'status') setStatusChange({ users: [user], banned: user.status === 'active' })
+            else setSelected({ user, mode })
+          }}
+        />
       )}
+      {selected && (
+        <UserDangerAction
+          user={selected.user}
+          mode={selected.mode}
+          close={() => setSelected(undefined)}
+          reload={() => {
+            reload()
+            if (selected.mode === 'delete') closeDrawer()
+            else setDrawerRevision((value) => value + 1)
+          }}
+        />
+      )}
+      {statusChange && (
+        <UserStatusDialog
+          change={statusChange}
+          close={() => setStatusChange(undefined)}
+          reload={() => {
+            reload()
+            if (drawer) setDrawerRevision((value) => value + 1)
+          }}
+        />
+      )}
+      {importing && <ImportUsersDialog close={() => setImporting(false)} reload={reload} />}
+      {creating && <CreateUserDialog roles={roles} close={() => setCreating(false)} reload={reload} />}
     </div>
+  )
+}
+
+// The parent keys this view by query and revision so late loads and page-local
+// selections can never be applied to a different set of users.
+function DirectoryResults({
+  query,
+  roles,
+  currentAdminId,
+  clearFilters,
+  apply,
+  openDrawer,
+  changeStatus,
+}: {
+  query: DirectoryQuery
+  roles: Role[]
+  currentAdminId?: string
+  clearFilters?: () => void
+  apply: (changes: DirectoryQuery) => void
+  openDrawer: (id: string, tab?: DrawerTab) => void
+  changeStatus: (change: StatusChange) => void
+}) {
+  const { data, error, loading, reload } = useLoad(() =>
+    unwrap(api.GET('/api/v1/admin/directory', { params: { query } })),
+  )
+  const [checked, setChecked] = useState(() => new Set<string>())
+  const roleNames = useMemo(() => new Map(roles.map((role) => [role.id, role.name])), [roles])
+  if (loading || !currentAdminId) return <Loading />
+  if (error) return <Alert><span>{error} <button className="link" onClick={reload}>Retry</button></span></Alert>
+  if (!data) return null
+  const { page, pageSize, total, users } = data
+  const last = Math.max(1, Math.ceil(total / pageSize))
+  const offset = (page - 1) * pageSize
+  const eligible = new Set<string>()
+  const active: User[] = []
+  const suspended: User[] = []
+  for (const user of users) {
+    if (user.id === currentAdminId || (user.status !== 'active' && user.status !== 'banned')) continue
+    eligible.add(user.id)
+    if (checked.has(user.id)) {
+      if (user.status === 'active') active.push(user)
+      else suspended.push(user)
+    }
+  }
+
+  return (
+    <Card className="overflow-hidden">
+      <div className="toolbar border-b p-3">
+        <span role="status" className="text-sm font-medium tabular-nums">
+          {users.length ? `${offset + 1}–${offset + users.length} of ` : ''}{total} {total === 1 ? 'user' : 'users'}
+        </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            Per page
+            <Select className="h-8 w-auto" value={pageSize} onChange={(e) => apply({ pageSize: Number(e.target.value) })}>
+              {!pageSizes.includes(pageSize) && <option value={pageSize}>{pageSize}</option>}
+              {pageSizes.map((size) => <option key={size} value={size}>{size}</option>)}
+            </Select>
+          </label>
+          {users.length > 0 && (
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                className="size-4 accent-primary"
+                disabled={!eligible.size}
+                checked={checked.size > 0 && checked.size === eligible.size}
+                ref={(node) => { if (node) node.indeterminate = checked.size > 0 && checked.size < eligible.size }}
+                onChange={(e) => setChecked(e.target.checked ? eligible : new Set())}
+              />
+              Select page
+            </label>
+          )}
+        </div>
+      </div>
+      {checked.size > 0 && (
+        <div className="toolbar border-b bg-primary/5 p-3">
+          <span className="font-medium">{checked.size} selected on this page</span>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" disabled={!active.length} onClick={() => changeStatus({ users: active, banned: true })}>
+              Suspend ({active.length})
+            </Button>
+            <Button variant="outline" size="sm" disabled={!suspended.length} onClick={() => changeStatus({ users: suspended, banned: false })}>
+              Restore ({suspended.length})
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setChecked(new Set())}>Clear selection</Button>
+          </div>
+        </div>
+      )}
+      {!users.length ? (
+        page > 1 ? (
+          <Empty title="This page is empty" description="The number of matching users has changed."
+            action={<Button variant="outline" onClick={() => apply({ page: last })}>Go to page {last}</Button>} />
+        ) : (
+          <Empty
+            title={clearFilters ? 'No matching users' : 'No users yet'}
+            description={clearFilters ? 'Try another email or ID, or clear the filters.' : 'Create an account or import existing users to get started.'}
+            action={clearFilters && <Button variant="outline" onClick={clearFilters}>Clear filters</Button>}
+          />
+        )
+      ) : (
+        <table className="block lg:table lg:table-fixed [&_td]:p-0 lg:[&_td]:px-3 lg:[&_td]:py-4 [&_th]:px-3">
+          <thead className="hidden lg:table-header-group">
+            <tr>
+              <th className="w-[36%]">User</th>
+              <th className="w-[19%]">Status & MFA</th>
+              <th>Access</th>
+              <th className="w-[19%]">Last sign-in</th>
+              <th className="w-14"><span className="sr-only">Sessions</span></th>
+            </tr>
+          </thead>
+          <tbody className="block lg:table-row-group">
+            {users.map((user) => {
+              const self = user.id === currentAdminId
+              const name = userName(user)
+              const orgCount = user.organizationIds?.length
+              return (
+                <tr key={user.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 p-4 lg:table-row">
+                  <td className="col-span-2">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <input
+                        aria-label={`Select ${user.email}`}
+                        className="size-4 shrink-0 accent-primary"
+                        type="checkbox"
+                        disabled={!eligible.has(user.id)}
+                        checked={checked.has(user.id)}
+                        onChange={(e) => {
+                          const next = new Set(checked)
+                          if (e.target.checked) next.add(user.id)
+                          else next.delete(user.id)
+                          setChecked(next)
+                        }}
+                      />
+                      <UserAvatar user={user} name={name} />
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
+                        <button className="link text-left font-medium" onClick={() => openDrawer(user.id)}>
+                          {name || user.email}{self && ' (you)'}
+                        </button>
+                        {name && <p className="muted">{user.email}</p>}
+                        <div className="muted flex flex-wrap items-center gap-1">
+                          {user.emailVerified && <ShieldCheck size={13} />}
+                          {user.emailVerified ? 'Verified' : 'Unverified'}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <Badge variant={user.status === 'active' ? 'success' : 'destructive'}>
+                      {user.status === 'banned' ? 'Suspended' : user.status === 'active' ? 'Active' : user.status}
+                    </Badge>
+                    <p className="muted mt-1 [overflow-wrap:anywhere]">
+                      {user.mfaEnrolled ? `MFA: ${user.mfaMethods?.join(', ') || 'Enrolled'}` : 'No MFA'}
+                    </p>
+                  </td>
+                  <td className="col-span-2 row-start-3">
+                    <p className="muted">Tenant roles</p>
+                    <div className="flex flex-wrap gap-1">
+                      {user.roleIds.length ? user.roleIds.map((id) => (
+                        <Badge className="max-w-full [overflow-wrap:anywhere]" key={id}>{roleNames.get(id) ?? id}</Badge>
+                      )) : <span className="text-xs">None</span>}
+                    </div>
+                    <button className="link mt-1 text-left text-xs" onClick={() => openDrawer(user.id, 'organizations')}>
+                      Organization roles{orgCount !== undefined && ` (${orgCount} ${orgCount === 1 ? 'org' : 'orgs'})`}
+                    </button>
+                  </td>
+                  <td className="col-start-2 row-start-2 text-right text-xs lg:text-left">
+                    <span className="muted block lg:hidden">Last sign-in</span>
+                    {user.lastSignInAt ? (
+                      <time dateTime={user.lastSignInAt}>{new Date(user.lastSignInAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
+                    ) : 'No record'}
+                    <p className="muted mt-1">Joined {new Date(user.createdAt).toLocaleDateString()}</p>
+                  </td>
+                  <td className="col-span-2">
+                    <Button variant="outline" size="sm" className="lg:hidden" onClick={() => openDrawer(user.id)}>Inspect</Button>
+                    <Button variant="ghost" size="sm" title="Sessions" aria-label={`Sessions for ${user.email}`} className="lg:px-2" onClick={() => openDrawer(user.id, 'security')}>
+                      <Monitor /><span className="lg:sr-only">Sessions</span>
+                    </Button>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      )}
+      {last > 1 && users.length > 0 && (
+        <nav aria-label="User pages" className="toolbar border-t p-3">
+          <span className="muted tabular-nums">Page {page} of {last}</span>
+          <div className="flex flex-wrap gap-1">
+            <Button variant="outline" size="sm" disabled={page === 1} onClick={() => apply({ page: 1 })}>First</Button>
+            <Button variant="outline" size="sm" disabled={page === 1} onClick={() => apply({ page: page - 1 })}><ChevronLeft /> Previous</Button>
+            <Button variant="outline" size="sm" disabled={page === last} onClick={() => apply({ page: page + 1 })}>Next <ChevronRight /></Button>
+            <Button variant="outline" size="sm" disabled={page === last} onClick={() => apply({ page: last })}>Last</Button>
+          </div>
+        </nav>
+      )}
+    </Card>
   )
 }
 
@@ -501,82 +669,89 @@ function metadata(text: string, label: string): User['publicMetadata'] {
   return value
 }
 
-function UserBanDialog({
-  user,
+function UserStatusDialog({
+  change: { users, banned },
   close,
   reload,
 }: {
-  user: User
+  change: StatusChange
   close: () => void
   reload: () => void
 }) {
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const ban = user.status === 'active'
-  const title = ban ? 'Ban user' : 'Unban user'
+  const [processed, setProcessed] = useState(0)
+  const [failures, setFailures] = useState<Map<string, string>>()
+  const targets = failures ? users.filter((user) => failures.has(user.id)) : users
+  const verb = banned ? 'Suspend' : 'Restore'
+  const title = `${verb} ${targets.length} ${targets.length === 1 ? 'user' : 'users'}`
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const fields = new FormData(event.currentTarget)
-    setError('')
+    const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim()
+    const body: Patch = { banned }
+    if (banned && reason) body.reason = reason
+    setProcessed(0)
     setSaving(true)
-    try {
-      const body: Patch = { banned: ban }
-      if (ban) {
-        const reason = String(fields.get('reason') ?? '').trim()
-        if (reason) body.reason = reason
-      }
-      await unwrap(api.PATCH('/api/v1/admin/users/{id}', { params: { path: { id: user.id } }, body }))
-      reload()
-      close()
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setSaving(false)
+    const failed = new Map<string, string>()
+    // The API updates one user at a time. Bound concurrency and retry only failures.
+    for (let start = 0; start < targets.length; start += 4) {
+      await Promise.all(targets.slice(start, start + 4).map(async ({ id }) => {
+        try {
+          await unwrap(api.PATCH('/api/v1/admin/users/{id}', { params: { path: { id } }, body }))
+        } catch (err) {
+          failed.set(id, err instanceof Error ? err.message : 'Update failed.')
+        }
+      }))
+      setProcessed(Math.min(start + 4, targets.length))
     }
+    setFailures(failed)
+    setSaving(false)
+    reload()
   }
 
   return (
     <Dialog
-      title={title}
-      description={user.email}
       open
-      onOpenChange={(open) => {
-        if (!open && !saving) close()
-      }}
+      title={!targets.length ? 'Access updated' : title}
+      description={banned ? 'Suspension signs these users out and blocks new sign-ins across this tenant.' : 'Restoring access allows sign-in again. Revoked sessions stay signed out.'}
+      onOpenChange={(open) => { if (!open && !saving) close() }}
     >
-      <form onSubmit={save}>
-        <fieldset className="stack min-w-0" disabled={saving}>
-          {ban ? (
-            <>
-              <p>
-                All active sessions will be revoked. This user will not be able to sign in until
-                unbanned.
-              </p>
-              <Field label="Reason (optional)">
-                <Input name="reason" />
-              </Field>
-            </>
-          ) : (
-            <p>This user will be able to sign in again. Revoked sessions will stay signed out.</p>
-          )}
-          {error && <Alert>{error}</Alert>}
-          <div className="actions">
-            <Button type="button" variant="outline" onClick={close}>
-              Cancel
-            </Button>
-            <Button type="submit" variant={ban ? 'destructive' : 'default'}>
-              {saving ? 'Saving…' : title}
-            </Button>
-          </div>
-        </fieldset>
-      </form>
+      {failures && (
+        <p className="mb-3" role="status">
+          {users.length - failures.size} of {users.length} {banned ? 'suspended' : 'restored'}.
+          {failures.size > 0 && ` ${failures.size} failed. Review the errors below.`}
+        </p>
+      )}
+      {!targets.length ? (
+        <div className="actions"><Button onClick={close}>Done</Button></div>
+      ) : (
+        <form onSubmit={save}>
+          <fieldset disabled={saving} className="stack min-w-0">
+            <ul className="max-h-52 divide-y overflow-auto rounded-lg border">
+              {targets.map((user) => (
+                <li key={user.id} className="p-2 [overflow-wrap:anywhere]">
+                  {user.email}
+                  {failures && <p className="text-xs text-destructive">{failures.get(user.id)}</p>}
+                </li>
+              ))}
+            </ul>
+            {banned && <Field label="Reason (optional)"><Input name="reason" /></Field>}
+            <div className="actions">
+              <Button type="button" variant="outline" onClick={close}>{failures ? 'Close' : 'Cancel'}</Button>
+              <Button type="submit" variant={banned ? 'destructive' : 'default'}>
+                {saving ? `Updating ${processed} of ${targets.length}…` : failures ? `Retry ${targets.length} failed` : title}
+              </Button>
+            </div>
+          </fieldset>
+        </form>
+      )}
     </Dialog>
   )
 }
 
 function UserIdentityDrawer({
   userId,
+  revision,
   tab,
   roles,
   currentAdminId,
@@ -587,12 +762,13 @@ function UserIdentityDrawer({
   onRequestDangerAction,
 }: {
   userId: string
+  revision: number
   tab: DrawerTab
   roles: Role[]
-  currentAdminId?: string
+  currentAdminId: string
   onTabChange: (tab: DrawerTab) => void
   onClose: () => void
-  onOpenOrgConsole: (orgId: string, section?: OrgSection) => void
+  onOpenOrgConsole?: (orgId: string, section?: OrgSection) => void
   onMutated: () => void
   onRequestDangerAction: (user: User, mode: 'status' | 'resetMfa' | 'delete') => void
 }) {
@@ -613,7 +789,6 @@ function UserIdentityDrawer({
   // Security action states
   const [unlocking, setUnlocking] = useState(false)
   const [unlockFeedback, setUnlockFeedback] = useState('')
-  const [resettingMfa, setResettingMfa] = useState(false)
   const [revokingSessionId, setRevokingSessionId] = useState('')
   const [securityError, setSecurityError] = useState('')
 
@@ -640,11 +815,12 @@ function UserIdentityDrawer({
     return () => {
       active = false
     }
-  }, [userId, detailTick])
+  }, [userId, revision, detailTick])
 
   const reloadDetail = () => setDetailTick((t) => t + 1)
   const user = detail?.user
   const self = user?.id === currentAdminId
+  const name = user && userName(user)
 
   async function copyUserId() {
     if (!user) return
@@ -702,24 +878,6 @@ function UserIdentityDrawer({
     }
   }
 
-  async function resetMfa() {
-    if (!user) return
-    if (!window.confirm(`Remove all enrolled TOTP, Email OTP, and backup MFA factors for ${user.email}?`)) {
-      return
-    }
-    setResettingMfa(true)
-    setSecurityError('')
-    try {
-      await unwrap(api.POST('/api/v1/admin/users/{id}/mfa/reset', { params: { path: { id: user.id } } }))
-      onMutated()
-      reloadDetail()
-    } catch (err) {
-      setSecurityError(err instanceof Error ? err.message : 'Unable to reset MFA.')
-    } finally {
-      setResettingMfa(false)
-    }
-  }
-
   async function revokeSession(sessionId: string) {
     if (!user) return
     if (
@@ -753,14 +911,16 @@ function UserIdentityDrawer({
         >
           <div className="shrink-0 border-b bg-card px-5 pt-4 pb-0">
             <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <Drawer.Title className="truncate text-lg font-semibold">
-                  {user ? user.email : 'User details'}
+              {user && <UserAvatar user={user} name={name ?? ''} />}
+              <div className="min-w-0 flex-1">
+                <Drawer.Title className="text-lg font-semibold [overflow-wrap:anywhere]">
+                  {name || user?.email || 'User details'}{self && ' (you)'}
                 </Drawer.Title>
+                {name && <p className="muted break-all">{user?.email}</p>}
                 {user && (
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     <Badge variant={user.status === 'active' ? 'success' : 'destructive'}>
-                      {user.status}
+                      {user.status === 'banned' ? 'Suspended' : user.status === 'active' ? 'Active' : user.status}
                     </Badge>
                     <Badge variant={user.emailVerified ? 'success' : 'secondary'}>
                       {user.emailVerified ? 'Email verified' : 'Unverified'}
@@ -837,7 +997,7 @@ function UserIdentityDrawer({
                       <div>
                         <dt className="text-muted-foreground">Last sign-in</dt>
                         <dd className="mt-0.5 font-medium">
-                          {user.lastSignInAt ? new Date(user.lastSignInAt).toLocaleString() : 'Never'}
+                          {user.lastSignInAt ? new Date(user.lastSignInAt).toLocaleString() : 'No record'}
                         </dd>
                       </div>
                       {user.externalId && (
@@ -851,6 +1011,7 @@ function UserIdentityDrawer({
                     <form onSubmit={saveProfile} className="stack">
                       <fieldset className="grid gap-2" disabled={savingProfile}>
                         <legend className="mb-1 text-sm font-medium">Tenant roles</legend>
+                        <p className="muted">These roles apply across the tenant. Manage organization roles in each organization’s console.</p>
                         {roles.length === 0 ? (
                           <p className="muted">No roles defined.</p>
                         ) : (
@@ -861,9 +1022,8 @@ function UserIdentityDrawer({
                                 className="size-4 accent-primary"
                                 checked={roleIds.includes(role.id)}
                                 disabled={
-                                  self &&
-                                  user.roleIds.includes(role.id) &&
-                                  role.permissions.includes('klock.admin')
+                                  user.managedRoleIds?.includes(role.id) ||
+                                  (self && user.roleIds.includes(role.id) && role.permissions.includes('klock.admin'))
                                 }
                                 onChange={(event) =>
                                   setRoleIds(
@@ -874,6 +1034,7 @@ function UserIdentityDrawer({
                                 }
                               />
                               <span>{role.name}</span>
+                              {user.managedRoleIds?.includes(role.id) && <Badge>Directory managed</Badge>}
                             </label>
                           ))
                         )}
@@ -914,7 +1075,7 @@ function UserIdentityDrawer({
                               size="sm"
                               onClick={() => onRequestDangerAction(user, 'status')}
                             >
-                              {user.status === 'active' ? 'Ban user' : 'Unban user'}
+                              {user.status === 'active' ? 'Suspend user' : 'Restore user'}
                             </Button>
                             <Button
                               type="button"
@@ -961,7 +1122,8 @@ function UserIdentityDrawer({
                     </div>
 
                     <div>
-                      <h3 className="mb-2 font-semibold">Organization memberships</h3>
+                      <h3 className="mb-2 font-semibold">Organization roles</h3>
+                      <p className="muted mb-2">Each role below applies only within the named organization.</p>
                       {detail.organizations.length === 0 ? (
                         <Empty
                           title="No organization memberships"
@@ -984,14 +1146,16 @@ function UserIdentityDrawer({
                                   Slug: <code>{org.orgSlug}</code> · Source: {org.source}
                                 </p>
                               </div>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={() => onOpenOrgConsole(org.orgSlug || org.orgId, 'overview')}
-                              >
-                                Open Org Console <ExternalLink size={13} />
-                              </Button>
+                              {onOpenOrgConsole && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => onOpenOrgConsole(org.orgSlug || org.orgId, 'overview')}
+                                >
+                                  Open Org Console <ExternalLink size={13} />
+                                </Button>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -1058,11 +1222,10 @@ function UserIdentityDrawer({
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={resettingMfa || !user.mfaEnrolled}
-                        onClick={resetMfa}
+                        disabled={!user.mfaEnrolled}
+                        onClick={() => onRequestDangerAction(user, 'resetMfa')}
                       >
-                        <KeyRound size={14} />
-                        {resettingMfa ? 'Resetting…' : 'Reset MFA'}
+                        <KeyRound size={14} /> Reset MFA
                       </Button>
                     </div>
 
@@ -1268,127 +1431,3 @@ function UserDangerAction({
   )
 }
 
-function parseImportItems(raw: string): ImportItem[] {
-  const trimmed = raw.trim()
-  if (!trimmed) throw new Error('Provide JSON array or NDJSON lines to import.')
-  if (trimmed.startsWith('[')) {
-    const parsed = JSON.parse(trimmed) as unknown
-    if (!Array.isArray(parsed)) throw new Error('Expected a JSON array of users.')
-    return parsed as ImportItem[]
-  }
-  return trimmed
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as ImportItem)
-}
-
-function ImportUsersDialog({ close, reload }: { close: () => void; reload: () => void }) {
-  const [payload, setPayload] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [results, setResults] = useState<ImportResult[]>()
-
-  async function runImport(dryRun: boolean) {
-    setBusy(true)
-    setError('')
-    try {
-      const users = parseImportItems(payload)
-      const res = await unwrap(
-        api.POST('/api/v1/admin/users/import', {
-          params: { query: { dry_run: dryRun } },
-          body: { users },
-        }),
-      )
-      setResults(res.results)
-      if (!dryRun) reload()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Import failed.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Dialog
-      open
-      title="Bulk import users"
-      description="Paste up to 500 users as a JSON array or NDJSON lines (or upload a file)."
-      onOpenChange={(open) => {
-        if (!open && !busy) close()
-      }}
-    >
-      <div className="stack">
-        <Field label="Upload JSON / NDJSON file">
-          <Input
-            type="file"
-            accept=".json,.ndjson,.jsonl,application/json"
-            onChange={async (e) => {
-              const file = e.target.files?.[0]
-              if (file) setPayload(await file.text())
-            }}
-          />
-        </Field>
-        <Field
-          label="Users payload"
-          hint='Example: {"email":"ada@example.com","email_verified":true,"password_hash":"$2a$10$...","password_algorithm":"bcrypt"}'
-        >
-          <Textarea
-            rows={7}
-            className="font-mono text-xs"
-            spellCheck={false}
-            value={payload}
-            onChange={(e) => setPayload(e.target.value)}
-            placeholder='[{"email":"ada@example.com","email_verified":true}]'
-          />
-        </Field>
-        {error && <Alert>{error}</Alert>}
-        {results && (
-          <div className="max-h-48 overflow-auto rounded-lg border">
-            <table>
-              <thead>
-                <tr>
-                  <th>Email</th>
-                  <th>Status</th>
-                  <th>Detail</th>
-                </tr>
-              </thead>
-              <tbody>
-                {results.map((r, i) => (
-                  <tr key={`${r.email}-${i}`}>
-                    <td className="break-all">{r.email}</td>
-                    <td>
-                      <Badge
-                        variant={
-                          r.status === 'created'
-                            ? 'success'
-                            : r.status === 'error'
-                              ? 'destructive'
-                              : 'secondary'
-                        }
-                      >
-                        {r.status}
-                      </Badge>
-                    </td>
-                    <td className="muted">{r.message || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <div className="actions">
-          <Button type="button" variant="outline" disabled={busy} onClick={close}>
-            Close
-          </Button>
-          <Button type="button" variant="outline" disabled={busy} onClick={() => runImport(true)}>
-            {busy ? 'Working…' : 'Dry run'}
-          </Button>
-          <Button type="button" disabled={busy} onClick={() => runImport(false)}>
-            {busy ? 'Importing…' : 'Import users'}
-          </Button>
-        </div>
-      </div>
-    </Dialog>
-  )
-}
