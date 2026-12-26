@@ -6,7 +6,7 @@ import { tenantClient } from '../api/tenant'
 import { Alert, Button, Field, Input } from '../components/ui'
 
 const setup = tenantClient({ origin: location.origin, pathname: '/t/default/' }).api as unknown as Client<paths>
-const signIn = '/dashboard/default/users'
+const signIn = '/dashboard/default/overview'
 
 export async function setupRequired() {
   try {
@@ -68,7 +68,12 @@ export function FirstRunSetup() {
       <h1 ref={heading} tabIndex={-1}>Set up your Klock.id instance</h1>
       <div className="stack">
         <p className="muted">Run the following command on your server to create a setup code. The code expires after 30 minutes.</p>
-        <code className="rounded-md bg-muted px-3 py-2 text-sm">klockd setup-code</code>
+        <div className="grid min-w-0 gap-2">
+          <span className="muted">Docker Compose</span>
+          <code className="wrap-anywhere rounded-md bg-muted px-3 py-2 text-sm">docker compose --profile full exec klockd klockd setup-code</code>
+          <span className="muted">Standalone binary</span>
+          <code className="rounded-md bg-muted px-3 py-2 text-sm">klockd setup-code</code>
+        </div>
       </div>
       {error && <Alert>{error}</Alert>}
       <Field label="Setup code">
