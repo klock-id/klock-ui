@@ -1,165 +1,230 @@
-import { useState, type FormEvent } from 'react'
-import { ArrowLeft, ArrowUpRight, MailPlus, Plus, UserPlus } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { ArrowUpRight, Plus } from 'lucide-react'
 import { api, consoleBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
 import type { OrgSection } from './OrganizationConsole'
-import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  Dialog,
-  Empty,
-  Field,
-  Input,
-  Loading,
-  Secret,
-  Select,
-} from '../components/ui'
+import { pendingInvites, scimStatus, ssoStatus } from './organizationStatus'
+import { Alert, Badge, Button, Card, Dialog, Empty, Field, Input, Loading, Select } from '../components/ui'
 
 type Organization = components['schemas']['AdminOrganization']
+type OrganizationSummary = Pick<Organization, 'id' | 'name' | 'slug'>
+type OpenConsole = (orgId: string, section?: OrgSection) => void
+
+function navigateToConsole(id: string, section: OrgSection = 'overview') {
+  location.assign(`${consoleBase}/orgs/${encodeURIComponent(id)}/${section}`)
+}
 
 export function Organizations({
-  onOpenOrgConsole,
+  onOpenOrgConsole = navigateToConsole,
+  onOrganizationCreated,
 }: {
-  onOpenOrgConsole?: (orgId: string, section?: OrgSection) => void
+  onOpenOrgConsole?: OpenConsole
+  onOrganizationCreated?: (org: OrganizationSummary) => void
 } = {}) {
-  const { data, loading, error, reload } = useLoad(() => unwrap(api.GET('/api/v1/admin/organizations')))
-  const [orgId, setOrgId] = useState(() => new URLSearchParams(location.search).get('org') || '')
-  const [query, setQuery] = useState('')
-  const [creating, setCreating] = useState(false)
-  const [secret, setSecret] = useState('')
-  const org = data?.find((row) => row.id === orgId)
-  const filter = query.trim().toLowerCase()
-  const visible = data?.filter(
-    (row) => row.name.toLowerCase().includes(filter) || row.slug.includes(filter),
-  )
+  const orgRef = new URLSearchParams(location.search).get('org')
+  useEffect(() => {
+    if (!orgRef) return
+    // Back should return to the list, not replay the legacy deep link.
+    const url = new URL(location.href)
+    url.searchParams.delete('org')
+    history.replaceState(history.state, '', url)
+    onOpenOrgConsole(orgRef, 'overview')
+  }, [orgRef, onOpenOrgConsole])
 
-  function openConsole(id: string, section: OrgSection = 'overview') {
-    if (onOpenOrgConsole) {
-      onOpenOrgConsole(id, section)
-    } else {
-      location.assign(`${consoleBase}/orgs/${encodeURIComponent(id)}/${section}`)
-    }
+  if (orgRef) return <Loading />
+  return (
+    <OrganizationDirectory
+      openConsole={onOpenOrgConsole}
+      onCreated={onOrganizationCreated ?? ((org) => onOpenOrgConsole(org.id, 'overview'))}
+    />
+  )
+}
+
+function byOrganization<T extends { organizationId?: string }>(items: T[]) {
+  const groups = new Map<string, T[]>()
+  for (const item of items) {
+    if (!item.organizationId) continue
+    const group = groups.get(item.organizationId)
+    if (group) group.push(item)
+    else groups.set(item.organizationId, [item])
   }
+  return groups
+}
+
+function OrganizationDirectory({
+  openConsole,
+  onCreated,
+}: {
+  openConsole: OpenConsole
+  onCreated: (org: OrganizationSummary) => void
+}) {
+  // Only the expanded directory includes membership and pending invitation counts.
+  const orgs = useLoad(() => unwrap(api.GET('/api/v1/admin/organizations')))
+  const brokers = useLoad(async () => byOrganization(await unwrap(api.GET('/api/v1/admin/brokers'))))
+  const tokens = useLoad(async () => byOrganization(await unwrap(api.GET('/api/v1/admin/scim/tokens'))))
+  const [query, setQuery] = useState('')
+  const [sso, setSso] = useState('')
+  const [scim, setScim] = useState('')
+  const [creating, setCreating] = useState(false)
+  const filter = query.trim().toLowerCase()
+  const now = Date.now()
+  const rows = []
+  for (const org of orgs.data ?? []) {
+    if (filter && !org.name.toLowerCase().includes(filter) && !org.slug.toLowerCase().includes(filter)) continue
+    const ssoState = brokers.loading
+      ? 'Loading…'
+      : brokers.error || !brokers.data ? 'Unavailable' : ssoStatus(brokers.data.get(org.id) ?? [])
+    if (sso && sso !== ssoState) continue
+    const scimState = tokens.loading
+      ? 'Loading…'
+      : tokens.error || !tokens.data ? 'Unavailable' : scimStatus(tokens.data.get(org.id) ?? [], now)
+    if (scim && scim !== scimState) continue
+    rows.push({ org, ssoState, scimState, pending: pendingInvites(org, now) })
+  }
+  const filtering = (sso && brokers.loading) || (scim && tokens.loading)
 
   return (
     <div className="stack">
-      {error && (
-        <Alert>
-          {error}{' '}
-          <button className="link" onClick={reload}>
-            Retry
-          </button>
+      <div className="toolbar">
+        <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:w-auto sm:min-w-[33rem] sm:flex-1 sm:grid-cols-[minmax(12rem,22rem)_10rem_10rem]">
+          <Input
+            type="search"
+            className="col-span-2 sm:col-span-1"
+            aria-label="Search organizations"
+            placeholder="Search by name or slug"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <Select aria-label="SSO status" value={sso} onChange={(e) => setSso(e.target.value)}>
+            <option value="">All SSO</option>
+            <option>Configured</option>
+            <option>Not configured</option>
+            <option>Disabled</option>
+            <option>Unavailable</option>
+          </Select>
+          <Select aria-label="SCIM status" value={scim} onChange={(e) => setScim(e.target.value)}>
+            <option value="">All SCIM</option>
+            <option>Configured</option>
+            <option>Not configured</option>
+            <option>Expiring soon</option>
+            <option>Expired</option>
+            <option>Revoked</option>
+            <option>Unavailable</option>
+          </Select>
+        </div>
+        <Button onClick={() => setCreating(true)}>
+          <Plus size={16} /> Create organization
+        </Button>
+      </div>
+      {[
+        { label: 'Organizations', source: orgs },
+        { label: 'SSO status', source: brokers },
+        { label: 'SCIM status', source: tokens },
+      ].map(({ label, source }) => source.error && (
+        <Alert key={label}>
+          <span>
+            {label} unavailable: {source.error}{' '}
+            <button className="link" onClick={source.reload}>Retry</button>
+          </span>
         </Alert>
-      )}
-      {loading && <Loading />}
-      {org ? (
-        <Workspace
-          key={org.id}
-          org={org}
-          back={() => setOrgId('')}
-          reload={reload}
-          showToken={setSecret}
-          onOpenOrgConsole={() => openConsole(org.id, 'overview')}
-        />
-      ) : (
-        <>
-          <div className="toolbar">
-            <Input
-              type="search"
-              className="max-w-sm"
-              aria-label="Search organizations"
-              placeholder="Search by name or slug"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
+      ))}
+      {orgs.loading || filtering ? <Loading /> : orgs.data && !orgs.error && (
+        <Card>
+          {!rows.length ? (
+            <Empty
+              title={orgs.data?.length ? 'No matching organizations' : 'No organizations yet'}
+              description={orgs.data?.length ? 'Try a different name, slug or status.' : 'Create an organization to start inviting members.'}
+              action={orgs.data?.length ? (
+                <Button variant="outline" size="sm" onClick={() => { setQuery(''); setSso(''); setScim('') }}>
+                  Clear filters
+                </Button>
+              ) : undefined}
             />
-            <Button onClick={() => setCreating(true)}>
-              <Plus size={16} /> Create organization
-            </Button>
-          </div>
-          {visible && (
-            <Card>
-              {visible.length === 0 ? (
-                <Empty
-                  title={filter ? 'No matching organizations' : 'No organizations yet'}
-                  description={
-                    filter
-                      ? 'Try another name or slug.'
-                      : 'Create a workspace to manage members and invitations.'
-                  }
-                />
-              ) : (
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Organization</th>
-                        <th>Members</th>
-                        <th>Pending invites</th>
-                        <th className="text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {visible.map((row) => (
-                        <tr key={row.id}>
-                          <td>
-                            <button className="link" onClick={() => setOrgId(row.id)}>
-                              {row.name}
-                            </button>
-                            <div className="muted">{row.slug}</div>
-                          </td>
-                          <td>{row.members.length}</td>
-                          <td>{row.invites.length}</td>
-                          <td className="text-right">
-                            <div className="flex justify-end gap-2">
-                              <Button
-                                size="sm"
-                                variant="default"
-                                onClick={() => openConsole(row.id, 'overview')}
-                              >
-                                Open Organization Console <ArrowUpRight size={14} />
-                              </Button>
-                              <Button size="sm" variant="outline" onClick={() => setOrgId(row.id)}>
-                                Manage
-                              </Button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </Card>
+          ) : (
+            <>
+              <div className="hidden grid-cols-[1.6fr_1fr_.7fr_1fr_1fr_1fr] gap-3 rounded-t-xl border-b bg-muted/50 px-5 py-3 text-xs font-medium text-muted-foreground xl:grid">
+                <span>Organization</span><span>Access status</span><span>Members</span><span>Pending invites</span><span>SSO</span><span>SCIM</span>
+              </div>
+              <ul className="divide-y">
+                {rows.map(({ org, ssoState, scimState, pending }) => (
+                  <li key={org.id} className="grid min-w-0 grid-cols-2 items-center gap-3 px-5 py-4 hover:bg-muted/30 sm:grid-cols-4 xl:grid-cols-[1.6fr_1fr_.7fr_1fr_1fr_1fr]">
+                    <div className="min-w-0 sm:col-span-3 xl:col-span-1">
+                      <button className="link inline-flex max-w-full items-center gap-1 text-left font-medium" onClick={() => openConsole(org.id, 'overview')}>
+                        <span className="wrap-anywhere">{org.name}</span><ArrowUpRight className="shrink-0" size={14} />
+                      </button>
+                      <div className="muted wrap-anywhere">{org.slug}</div>
+                    </div>
+                    <div className="justify-self-end xl:justify-self-start">
+                      <Badge>{org.members.length ? 'Members added' : pending ? 'Invited' : 'No members'}</Badge>
+                    </div>
+                    <button className="link text-left" onClick={() => openConsole(org.id, 'members')}>
+                      <span className="muted block xl:sr-only">Members </span>{org.members.length}
+                    </button>
+                    <button className="link text-left" onClick={() => openConsole(org.id, 'invitations')}>
+                      <span className="muted block xl:sr-only">Pending invites </span>{pending}
+                    </button>
+                    <div>
+                      <span className="muted block xl:sr-only">SSO </span>
+                      <Badge variant={ssoState === 'Configured' ? 'default' : 'secondary'}>{ssoState}</Badge>
+                    </div>
+                    <div>
+                      <span className="muted block xl:sr-only">SCIM </span>
+                      <Badge variant={scimState === 'Configured' ? 'default' : 'secondary'}>{scimState}</Badge>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <p className="muted border-t px-5 py-3">
+                SSO and SCIM show organization configuration. Open an organization to check recent sign-ins and syncs.
+              </p>
+            </>
           )}
-        </>
+        </Card>
       )}
-      {creating && <CreateOrganization close={() => setCreating(false)} reload={reload} />}
-      {secret && <Secret value={secret} onClose={() => setSecret('')} />}
+      {creating && (
+        <CreateOrganization
+          close={(created) => {
+            setCreating(false)
+            if (created) orgs.reload()
+          }}
+          onCreated={(org) => {
+            setCreating(false)
+            onCreated(org)
+          }}
+        />
+      )}
     </div>
   )
 }
 
-function CreateOrganization({ close, reload }: { close: () => void; reload: () => void }) {
+function CreateOrganization({
+  close,
+  onCreated,
+}: {
+  close: (created: boolean) => void
+  onCreated: (org: OrganizationSummary) => void
+}) {
   const [saving, setSaving] = useState(false)
+  const [createdSlug, setCreatedSlug] = useState('')
   const [failure, setFailure] = useState('')
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
+    const slug = createdSlug || String(fields.get('slug')).trim()
     setFailure('')
     setSaving(true)
     try {
-      await unwrap(
-        api.POST('/api/v1/admin/organizations', {
-          body: {
-            name: String(fields.get('name')).trim(),
-            slug: String(fields.get('slug')).trim(),
-          },
-        }),
-      )
-      close()
-      reload()
+      if (!createdSlug) {
+        await unwrap(api.POST('/api/v1/admin/organizations', {
+          body: { name: String(fields.get('name')).trim(), slug },
+        }))
+        setCreatedSlug(slug)
+      }
+      // Creation returns 204. Resolve the assigned ID without downloading memberships again.
+      const summaries = await unwrap(api.GET('/api/v1/admin/organizations', { params: { query: { summary: true } } }))
+      const org = summaries.find((row) => row.slug === slug)
+      if (!org) throw new Error('The organization is not yet visible in the directory.')
+      onCreated(org)
     } catch (err) {
       setFailure((err as Error).message)
     } finally {
@@ -169,354 +234,32 @@ function CreateOrganization({ close, reload }: { close: () => void; reload: () =
   return (
     <Dialog
       open
-      title="Create organization"
+      title={createdSlug ? 'Organization created' : 'Create organization'}
       onOpenChange={(open) => {
-        if (!open && !saving) close()
+        if (!open && !saving) close(!!createdSlug)
       }}
     >
       <form onSubmit={create}>
         <fieldset className="stack min-w-0" disabled={saving}>
-          <Field label="Organization name">
-            <Input name="name" required placeholder="Acme Studio" />
-          </Field>
-          <Field label="Slug" hint="Use lowercase letters, numbers and single hyphens.">
-            <Input name="slug" required pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="acme-studio" />
-          </Field>
+          {createdSlug ? <p>{saving ? `Opening ${createdSlug}…` : `${createdSlug} was created. Try opening it again.`}</p> : (
+            <>
+              <Field label="Organization name">
+                <Input name="name" required placeholder="Acme Studio" />
+              </Field>
+              <Field label="Slug" hint="Use lowercase letters, numbers and single hyphens.">
+                <Input name="slug" required pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="acme-studio" />
+              </Field>
+            </>
+          )}
           {failure && <Alert>{failure}</Alert>}
           <div className="actions">
-            <Button type="button" variant="outline" onClick={close}>
-              Cancel
+            <Button type="button" variant="outline" onClick={() => close(!!createdSlug)}>
+              {createdSlug ? 'Close' : 'Cancel'}
             </Button>
-            <Button type="submit">{saving ? 'Creating…' : 'Create organization'}</Button>
+            <Button type="submit">{createdSlug ? 'Open organization' : saving ? 'Creating…' : 'Create organization'}</Button>
           </div>
         </fieldset>
       </form>
     </Dialog>
-  )
-}
-
-function Workspace({
-  org,
-  back,
-  reload,
-  showToken,
-  onOpenOrgConsole,
-}: {
-  org: Organization
-  back: () => void
-  reload: () => void
-  showToken: (token: string) => void
-  onOpenOrgConsole: () => void
-}) {
-  const directory = useLoad(() =>
-    Promise.all([unwrap(api.GET('/api/v1/admin/users')), unwrap(api.GET('/api/v1/admin/roles'))]),
-  )
-  const [mode, setMode] = useState<'member' | 'invite'>()
-  const [saving, setSaving] = useState(false)
-  const [failure, setFailure] = useState('')
-  const [users, roles] = directory.data ?? [[], []]
-  const workspaceRoles = roles.filter((role) => !role.permissions.includes('klock.admin'))
-  const emails = new Map(users.map((user) => [user.id, user.email]))
-  const members = new Set(org.members.map((member) => member.userId))
-  const available = users.filter((user) => user.status === 'active' && !members.has(user.id))
-  const params = { path: { id: org.id } }
-
-  async function change(operation: () => Promise<unknown>) {
-    setFailure('')
-    setSaving(true)
-    try {
-      await operation()
-      setMode(undefined)
-      reload()
-    } catch (err) {
-      setFailure((err as Error).message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  function add(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const fields = new FormData(event.currentTarget)
-    const roleId = String(fields.get('roleId'))
-    if (mode === 'invite') {
-      void change(async () => {
-        const token = await unwrap(
-          api.POST('/api/v1/admin/organizations/{id}/invites', {
-            params,
-            body: { email: String(fields.get('email')).trim(), roleId },
-          }),
-        )
-        showToken(token.secret)
-      })
-    } else {
-      void change(() =>
-        unwrap(
-          api.PUT('/api/v1/admin/organizations/{id}/members', {
-            params,
-            body: { userId: String(fields.get('userId')), roleId },
-          }),
-        ),
-      )
-    }
-  }
-
-  return (
-    <>
-      <div className="toolbar">
-        <Button variant="ghost" size="sm" onClick={back} disabled={saving}>
-          <ArrowLeft size={15} /> All organizations
-        </Button>
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-semibold wrap-anywhere">{org.name}</h2>
-          <Badge variant="secondary">{org.slug}</Badge>
-          <a
-            className="link text-xs"
-            href={`${consoleBase}/audit-logs?organization_id=${encodeURIComponent(org.id)}`}
-          >
-            Customer activity
-          </a>
-          <a className="link text-xs" href={`${consoleBase}/analytics?organization_id=${encodeURIComponent(org.id)}`}>
-            Analytics
-          </a>
-          <Button size="sm" variant="outline" onClick={onOpenOrgConsole}>
-            Open Organization Console <ArrowUpRight size={14} />
-          </Button>
-        </div>
-      </div>
-      {directory.loading && <Loading />}
-      {directory.error && (
-        <Alert>
-          {directory.error}{' '}
-          <button className="link" onClick={directory.reload}>
-            Retry
-          </button>
-        </Alert>
-      )}
-      {directory.data && (
-        <>
-          {!workspaceRoles.length && (
-            <p className="muted">
-              Create a role without klock.admin on the Roles page before adding or inviting members.
-            </p>
-          )}
-          {failure && !mode && <Alert>{failure}</Alert>}
-          <Card>
-            <div className="flex flex-wrap items-center justify-between gap-3 p-5">
-              <h3 className="font-semibold">Members ({org.members.length})</h3>
-              <Button
-                size="sm"
-                disabled={saving || !available.length || !workspaceRoles.length}
-                onClick={() => {
-                  setFailure('')
-                  setMode('member')
-                }}
-              >
-                <UserPlus size={15} /> Add member
-              </Button>
-            </div>
-            {!org.members.length ? (
-              <Empty
-                title="No members yet"
-                description="Add an existing tenant user or create an invitation."
-              />
-            ) : (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>User</th>
-                      <th>Organization role</th>
-                      <th className="text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {org.members.map((member) => {
-                      const email = emails.get(member.userId) ?? member.userId
-                      return (
-                        <tr key={member.id}>
-                          <td>{email}</td>
-                          <td>
-                            <Select
-                              className="min-w-40 max-w-xs"
-                              aria-label={`Role for ${email}`}
-                              value={member.roleId}
-                              disabled={saving}
-                              onChange={(event) => {
-                                const roleId = event.target.value
-                                void change(() =>
-                                  unwrap(
-                                    api.PUT('/api/v1/admin/organizations/{id}/members', {
-                                      params,
-                                      body: { userId: member.userId, roleId },
-                                    }),
-                                  ),
-                                )
-                              }}
-                            >
-                              {workspaceRoles.map((role) => (
-                                <option value={role.id} key={role.id}>
-                                  {role.name}
-                                </option>
-                              ))}
-                            </Select>
-                          </td>
-                          <td className="text-right">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={saving}
-                              onClick={() => {
-                                if (window.confirm(`Remove ${email} from ${org.name}?`))
-                                  void change(() =>
-                                    unwrap(
-                                      api.DELETE('/api/v1/admin/members/{id}', {
-                                        params: { path: { id: member.id } },
-                                      }),
-                                    ),
-                                  )
-                              }}
-                            >
-                              Remove
-                            </Button>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-          <Card>
-            <div className="flex flex-wrap items-center justify-between gap-3 p-5">
-              <h3 className="font-semibold">Pending invites ({org.invites.length})</h3>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={saving || !workspaceRoles.length}
-                onClick={() => {
-                  setFailure('')
-                  setMode('invite')
-                }}
-              >
-                <MailPlus size={15} /> Invite member
-              </Button>
-            </div>
-            {!org.invites.length ? (
-              <Empty title="No pending invites" />
-            ) : (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Email</th>
-                      <th>Role</th>
-                      <th>Expires</th>
-                      <th className="text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {org.invites.map((invite) => (
-                      <tr key={invite.id}>
-                        <td>{invite.email}</td>
-                        <td>{roles.find((role) => role.id === invite.roleId)?.name ?? invite.roleId}</td>
-                        <td>{new Date(invite.expiresAt).toLocaleString()}</td>
-                        <td className="text-right">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={saving}
-                            onClick={() => {
-                              if (window.confirm(`Cancel the invitation for ${invite.email}?`))
-                                void change(() =>
-                                  unwrap(
-                                    api.DELETE('/api/v1/admin/invites/{id}', {
-                                      params: { path: { id: invite.id } },
-                                    }),
-                                  ),
-                                )
-                            }}
-                          >
-                            Cancel invite
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-        </>
-      )}
-      {mode && (
-        <Dialog
-          open
-          title={mode === 'invite' ? 'Invite member' : 'Add member'}
-          description={org.name}
-          onOpenChange={(open) => {
-            if (!open && !saving) {
-              setMode(undefined)
-              setFailure('')
-            }
-          }}
-        >
-          <form onSubmit={add}>
-            <fieldset className="stack min-w-0" disabled={saving}>
-              {mode === 'invite' ? (
-                <Field
-                  label="Email address"
-                  hint="Copy the one-time token and share it securely. The recipient needs a matching verified email. Tokens expire in 7 days."
-                >
-                  <Input name="email" type="email" required />
-                </Field>
-              ) : (
-                <Field label="User">
-                  <Select name="userId" defaultValue="" required>
-                    <option value="" disabled>
-                      Choose a user
-                    </option>
-                    {available.map((user) => (
-                      <option key={user.id} value={user.id}>
-                        {user.email}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-              )}
-              <Field label="Organization role">
-                <Select name="roleId" defaultValue="" required>
-                  <option value="" disabled>
-                    Choose a role
-                  </option>
-                  {workspaceRoles.map((role) => (
-                    <option key={role.id} value={role.id}>
-                      {role.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              {failure && <Alert>{failure}</Alert>}
-              <div className="actions">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    setMode(undefined)
-                    setFailure('')
-                  }}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit">
-                  {saving ? 'Saving…' : mode === 'invite' ? 'Create invite' : 'Add member'}
-                </Button>
-              </div>
-            </fieldset>
-          </form>
-        </Dialog>
-      )}
-    </>
   )
 }
