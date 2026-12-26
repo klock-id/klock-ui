@@ -593,7 +593,7 @@ export function MyApps({
               <div className="flex flex-wrap items-center justify-center gap-2">
                 {admin && onOpenClients && (
                   <Button variant="outline" onClick={onOpenClients}>
-                    <AppWindow size={16} /> Open OIDC Clients
+                    <AppWindow size={16} /> Open app integrations
                   </Button>
                 )}
                 <Button variant="outline" onClick={apps.reload}>

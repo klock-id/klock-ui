@@ -21,6 +21,8 @@ import {
 } from 'lucide-react'
 import { api, consoleBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
+import { formatDateTime } from '../lib/time'
+import { pendingInvites, scimStatus, ssoStatus, tokenStatus } from './organizationStatus'
 import { EmailRoutingTester } from '../components/EmailRoutingTester'
 import {
   Alert,
@@ -39,7 +41,6 @@ import {
 
 type Organization = components['schemas']['AdminOrganization']
 type DelegatedOrgConsole = components['schemas']['DelegatedOrgConsole']
-type DelegatedOrgMember = components['schemas']['DelegatedOrgMember']
 type OrgSetupLinkInfo = components['schemas']['OrgSetupLinkInfo']
 type Role = components['schemas']['AdminRole']
 type Broker = components['schemas']['Broker']
@@ -111,7 +112,7 @@ export const orgSections: {
     key: 'activity',
     title: 'Activity',
     icon: Activity,
-    description: 'Inspect audit log events scoped to this organization.',
+    description: 'Review recent activity for this organization.',
   },
   {
     key: 'settings',
@@ -123,9 +124,7 @@ export const orgSections: {
 
 const zeroOrgId = '00000000-0000-0000-0000-000000000000'
 
-function isOrgScopedBroker(broker: Broker, orgId: string) {
-  return broker.organizationId === orgId
-}
+const responsiveRows = 'max-sm:block max-sm:min-w-0 max-sm:[&_thead]:sr-only max-sm:[&_tbody]:block max-sm:[&_tr]:grid max-sm:[&_tr]:gap-2 max-sm:[&_tr]:p-4 max-sm:[&_td]:min-w-0 max-sm:[&_td]:p-0 max-sm:[&_td]:wrap-anywhere'
 
 function isTenantWideBroker(broker: Broker) {
   return !broker.organizationId || broker.organizationId === zeroOrgId
@@ -150,15 +149,7 @@ function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }
   )
 }
 
-export function OrganizationConsole({
-  orgId,
-  section,
-  issuer,
-  delegated = false,
-  onSectionChange,
-  onOrgLoaded,
-  onBackToTenant,
-}: {
+type OrganizationConsoleProps = {
   orgId: string
   section: OrgSection
   issuer: string
@@ -166,229 +157,96 @@ export function OrganizationConsole({
   onSectionChange: (section: OrgSection) => void
   onOrgLoaded?: (org: Pick<Organization, 'id' | 'name' | 'slug'>) => void
   onBackToTenant: () => void
-}) {
-  const delegatedOrg = useLoad(() =>
+}
+
+export function OrganizationConsole(props: OrganizationConsoleProps) {
+  return <ScopedConsole key={`${props.orgId}:${!!props.delegated}`} {...props} />
+}
+
+function ScopedConsole({
+  orgId,
+  section,
+  issuer,
+  delegated = false,
+  onSectionChange,
+  onOrgLoaded,
+  onBackToTenant,
+}: OrganizationConsoleProps) {
+  // Both administrator types can read this single organization, including assignable roles.
+  const { data: org, loading, error, reload } = useLoad(() =>
     unwrap(api.GET('/api/v1/orgs/{orgId}', { params: { path: { orgId } } })),
   )
-  const orgs = useLoad(() =>
-    delegated ? Promise.resolve([]) : unwrap(api.GET('/api/v1/admin/organizations')),
-  )
-  const users = useLoad(() =>
-    delegated ? Promise.resolve([]) : unwrap(api.GET('/api/v1/admin/users')),
-  )
-  const roles = useLoad(() =>
-    delegated ? Promise.resolve([]) : unwrap(api.GET('/api/v1/admin/roles')),
-  )
-  const brokers = useLoad(() =>
-    delegated ? Promise.resolve([]) : unwrap(api.GET('/api/v1/admin/brokers')),
-  )
-  const scimTokens = useLoad(() =>
-    delegated ? Promise.resolve([]) : unwrap(api.GET('/api/v1/admin/scim/tokens')),
-  )
-  const scimGroups = useLoad(() =>
-    delegated ? Promise.resolve([]) : unwrap(api.GET('/api/v1/admin/scim/groups')),
-  )
-
   const [secret, setSecret] = useState('')
-  const delegatedData: DelegatedOrgConsole | undefined = delegatedOrg.data
-  const adminOrg = orgs.data?.find((item) => item.id === orgId)
-  const org: Organization | undefined = delegated
-    ? delegatedData
-      ? {
-          id: delegatedData.id,
-          name: delegatedData.name,
-          slug: delegatedData.slug,
-          members: delegatedData.members.map((m) => ({
-            id: m.id,
-            userId: m.userId,
-            roleId: m.roleId,
-          })),
-          invites: delegatedData.invites,
-        }
-      : undefined
-    : adminOrg
 
   useEffect(() => {
-    if (org && onOrgLoaded) onOrgLoaded(org)
+    if (org) onOrgLoaded?.(org)
   }, [org, onOrgLoaded])
 
-  const primaryLoading = delegated ? delegatedOrg.loading && !delegatedOrg.data : orgs.loading && !orgs.data
-  if (primaryLoading) {
-    return <Loading />
-  }
-
-  const primaryError = delegated ? delegatedOrg.error : orgs.error
-  if (primaryError) {
-    return (
-      <Alert>
-        {primaryError}{' '}
-        <button className="link" onClick={delegated ? delegatedOrg.reload : orgs.reload}>
-          Retry
-        </button>
-      </Alert>
-    )
-  }
-
   if (!org) {
+    if (loading) return <Loading />
     return (
-      <Card className="stack p-6">
-        <Empty
-          title="Organization not found"
-          description="This organization may have been removed or you do not have access to it."
-        />
+      <Card className="stack p-5">
+        <Alert>
+          <span>
+            {error || 'Organization unavailable.'}{' '}
+            <button className="link" onClick={reload}>Retry</button>
+          </span>
+        </Alert>
         {!delegated && (
-          <div>
-            <Button variant="outline" onClick={onBackToTenant}>
-              <ArrowLeft size={15} /> Back to Tenant Admin
-            </Button>
-          </div>
+          <Button className="self-start" variant="outline" onClick={onBackToTenant}>
+            <ArrowLeft size={15} /> Back to Tenant Admin
+          </Button>
         )}
       </Card>
     )
   }
 
-  const allRoles = delegated ? (delegatedData?.roles ?? []) : (roles.data ?? [])
-  const orgRoles = allRoles.filter((role) => !role.permissions.includes('klock.admin'))
-  const allBrokers = delegated ? (delegatedData?.brokers ?? []) : (brokers.data ?? [])
-  const orgBrokers = allBrokers.filter((b) => isOrgScopedBroker(b, org.id))
-  const tenantBrokers = allBrokers.filter(isTenantWideBroker)
-  const orgTokens = delegated
-    ? (delegatedData?.scimTokens ?? [])
-    : (scimTokens.data ?? []).filter((t) => t.organizationId === org.id)
-  const orgGroups = delegated
-    ? (delegatedData?.scimGroups ?? [])
-    : (scimGroups.data ?? []).filter(
-        (g) => g.organizationId === org.id || g.scopedOrganizationId === org.id,
-      )
-  const setupLinks = delegatedData?.setupLinks ?? []
-  const orgBrokerDomains = Array.from(
-    new Set(orgBrokers.flatMap((b) => b.emailDomains ?? [])),
-  )
+  const shared = { org, delegated, loading, error, onReload: reload }
+  const roles = org.roles.filter((role) => !role.permissions.includes('klock.admin'))
+  const domains = section === 'overview' || section === 'domains' || section === 'settings'
+    ? Array.from(new Set(org.brokers.flatMap((broker) => broker.emailDomains ?? [])))
+    : []
 
   return (
     <div className="stack">
       {section === 'overview' && (
         <OverviewSection
-          org={org}
-          roles={allRoles}
-          orgBrokers={orgBrokers}
-          tenantBrokers={tenantBrokers}
-          orgTokens={orgTokens}
-          orgGroups={orgGroups}
-          orgDomains={orgBrokerDomains}
-          setupLinks={setupLinks}
-          setupLinksLoading={delegatedOrg.loading}
-          setupLinksError={delegatedOrg.error}
-          onReloadSetupLinks={delegatedOrg.reload}
+          {...shared}
+          domains={domains}
           onSectionChange={onSectionChange}
         />
       )}
-      {section === 'members' && (
-        <MembersSection
-          org={org}
-          delegated={delegated}
-          delegatedMembers={delegatedData?.members ?? []}
-          users={users.data ?? []}
-          roles={orgRoles}
-          loading={delegated ? delegatedOrg.loading : users.loading || roles.loading}
-          error={delegated ? delegatedOrg.error : users.error || roles.error}
-          onReload={() => {
-            delegatedOrg.reload()
-            if (!delegated) {
-              orgs.reload()
-              users.reload()
-              roles.reload()
-            }
-          }}
-        />
-      )}
+      {section === 'members' && <MembersSection {...shared} roles={roles} />}
       {section === 'invitations' && (
-        <InvitesSection
-          org={org}
-          delegated={delegated}
-          roles={orgRoles}
-          loading={delegated ? delegatedOrg.loading : roles.loading}
-          error={delegated ? delegatedOrg.error : roles.error}
-          onReload={() => {
-            delegatedOrg.reload()
-            if (!delegated) orgs.reload()
-          }}
-          showSecret={setSecret}
-        />
+        <InvitesSection {...shared} roles={roles} showSecret={setSecret} />
       )}
-      {section === 'roles' && (
-        <RolesSection
-          org={org}
-          delegated={delegated}
-          roles={orgRoles}
-          loading={delegated ? delegatedOrg.loading : roles.loading}
-          error={delegated ? delegatedOrg.error : roles.error}
-          onReload={() => {
-            delegatedOrg.reload()
-            if (!delegated) roles.reload()
-          }}
-        />
-      )}
-      {section === 'sso' && (
-        <SsoSection
-          org={org}
-          delegated={delegated}
-          orgBrokers={orgBrokers}
-          tenantBrokers={tenantBrokers}
-          loading={delegated ? delegatedOrg.loading : brokers.loading}
-          error={delegated ? delegatedOrg.error : brokers.error}
-          onReload={() => {
-            delegatedOrg.reload()
-            if (!delegated) brokers.reload()
-          }}
-        />
-      )}
+      {section === 'roles' && <RolesSection {...shared} roles={roles} />}
+      {section === 'sso' && <SsoSection {...shared} orgBrokers={org.brokers} />}
       {section === 'scim' && (
         <ScimSection
-          org={org}
-          delegated={delegated}
+          {...shared}
           issuer={issuer}
-          tokens={orgTokens}
-          groups={orgGroups}
-          roles={orgRoles}
-          loading={delegated ? delegatedOrg.loading : scimTokens.loading || scimGroups.loading}
-          error={delegated ? delegatedOrg.error : scimTokens.error || scimGroups.error}
-          onReload={() => {
-            delegatedOrg.reload()
-            if (!delegated) {
-              scimTokens.reload()
-              scimGroups.reload()
-            }
-          }}
+          tokens={org.scimTokens}
+          groups={org.scimGroups}
+          roles={roles}
           showSecret={setSecret}
         />
       )}
       {section === 'domains' && (
-        <DomainsSection
-          org={org}
-          delegated={delegated}
-          orgBrokers={orgBrokers}
-          routedDomains={orgBrokerDomains}
-          loading={delegated ? delegatedOrg.loading : brokers.loading}
-          error={delegated ? delegatedOrg.error : brokers.error}
-          onReload={() => {
-            delegatedOrg.reload()
-            if (!delegated) brokers.reload()
-          }}
-        />
+        <DomainsSection {...shared} orgBrokers={org.brokers} routedDomains={domains} />
       )}
       {section === 'activity' && <ActivitySection org={org} delegated={delegated} />}
       {section === 'settings' && (
         <SettingsSection
           org={org}
           delegated={delegated}
-          orgBrokers={orgBrokers}
-          orgTokens={orgTokens}
-          orgDomains={orgBrokerDomains}
-          setupLinks={setupLinks}
-          setupLinksLoading={delegatedOrg.loading}
-          setupLinksError={delegatedOrg.error}
-          onReloadSetupLinks={delegatedOrg.reload}
+          orgBrokers={org.brokers}
+          orgTokens={org.scimTokens}
+          orgDomains={domains}
+          setupLinks={org.setupLinks}
+          setupLinksLoading={loading}
+          setupLinksError={error}
+          onReloadSetupLinks={reload}
           onBackToTenant={onBackToTenant}
         />
       )}
@@ -407,7 +265,7 @@ function SetupLinksCard({
   org: Organization
   links: OrgSetupLinkInfo[]
   loading: boolean
-  error: string
+  error?: string
   onReload: () => void
 }) {
   const [label, setLabel] = useState('')
@@ -524,12 +382,16 @@ function SetupLinksCard({
       </form>
 
       {failure && <Alert>{failure}</Alert>}
-      {error && <Alert>{error}</Alert>}
+      {error && (
+        <Alert>
+          <span>Refresh failed: {error} <button className="link" onClick={onReload}>Retry</button></span>
+        </Alert>
+      )}
 
       {createdUrl && (
         <div className="stack rounded-lg border border-primary/30 bg-primary/5 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <strong className="text-sm">One-time setup URL (copy now — shown once)</strong>
+            <strong className="text-sm">Setup URL (copy now — shown once)</strong>
             <div className="flex items-center gap-2">
               <CopyButton value={createdUrl} label="Copy URL" />
               <Button type="button" size="sm" variant="ghost" onClick={() => setCreatedUrl('')}>
@@ -550,7 +412,7 @@ function SetupLinksCard({
         />
       ) : (
         <div className="table-scroll">
-          <table>
+          <table className={responsiveRows}>
             <thead>
               <tr>
                 <th>Label</th>
@@ -589,7 +451,7 @@ function SetupLinksCard({
                       </Badge>
                     </td>
                     <td className="muted text-xs">
-                      {new Date(link.expiresAt).toLocaleString()}
+                      <span className="sm:hidden">Expiry: </span>{formatDateTime(link.expiresAt)}
                     </td>
                     <td className="text-right">
                       {!revoked && !expired && (
@@ -615,188 +477,246 @@ function SetupLinksCard({
   )
 }
 
+function TenantActivityLinks({ orgId }: { orgId: string }) {
+  const filter = `organization_id=${encodeURIComponent(orgId)}`
+  return (
+    <div className="flex flex-wrap gap-3 text-xs">
+      <a className="link" href={`${consoleBase}/audit-logs?${filter}`}>Tenant Audit Logs</a>
+      <a className="link" href={`${consoleBase}/analytics?${filter}`}>Analytics</a>
+    </div>
+  )
+}
+
 function OverviewSection({
   org,
-  roles,
-  orgBrokers,
-  tenantBrokers,
-  orgTokens,
-  orgGroups,
-  orgDomains,
-  setupLinks,
-  setupLinksLoading,
-  setupLinksError,
-  onReloadSetupLinks,
+  delegated,
+  domains,
+  loading,
+  error,
+  onReload,
   onSectionChange,
 }: {
-  org: Organization
-  roles: Role[]
-  orgBrokers: Broker[]
-  tenantBrokers: Broker[]
-  orgTokens: ScimToken[]
-  orgGroups: ScimGroup[]
-  orgDomains: string[]
-  setupLinks: OrgSetupLinkInfo[]
-  setupLinksLoading: boolean
-  setupLinksError: string
-  onReloadSetupLinks: () => void
+  org: DelegatedOrgConsole
+  delegated: boolean
+  domains: string[]
+  loading: boolean
+  error: string
+  onReload: () => void
   onSectionChange: (section: OrgSection) => void
 }) {
-  const roleMap = new Map(roles.map((r) => [r.id, r.name]))
-  const roleCounts: Record<string, number> = {}
-  for (const m of org.members) {
-    const label = roleMap.get(m.roleId) ?? m.roleId
-    roleCounts[label] = (roleCounts[label] ?? 0) + 1
+  const now = Date.now()
+  const adminRoles = new Set(
+    org.roles.filter((role) => role.permissions.includes('org.admin')).map((role) => role.id),
+  )
+  const admins = org.members.filter((member) => adminRoles.has(member.roleId))
+  const disabled = org.brokers.filter((broker) => broker.enabled === false).length
+  const warnings = []
+  let usable = 0
+  let expired = 0
+  for (const token of org.scimTokens) {
+    const status = tokenStatus(token, now)
+    if (status === 'Active' || status === 'Expiring soon') usable++
+    if (status === 'Expired') expired++
+    if (token.expiresAt && (status === 'Expired' || status === 'Expiring soon')) {
+      warnings.push({ id: token.id, name: token.name, expiresAt: token.expiresAt, status })
+    }
   }
-  const roleSummary =
-    Object.entries(roleCounts)
-      .map(([name, count]) => `${count} ${name}`)
-      .join(' · ') || 'No members assigned'
-
-  const usableTokens = orgTokens.filter((t) => !t.revokedAt)
-  const disabledBrokers = orgBrokers.filter((b) => b.enabled === false)
-  const verifiedDomains = orgDomains
-
-  const steps: {
-    key: OrgSection
-    label: string
-    done: boolean
-    note: string
-  }[] = [
-    {
-      key: 'members',
-      label: 'Add or invite organization members',
-      done: org.members.length > 0 || org.invites.length > 0,
-      note: `${org.members.length} members · ${org.invites.length} pending invites`,
-    },
-    {
-      key: 'sso',
-      label: 'Configure organization SSO connection',
-      done: orgBrokers.length > 0,
-      note:
-        orgBrokers.length > 0
-          ? `${orgBrokers.length} organization provider${orgBrokers.length === 1 ? '' : 's'}`
-          : 'No organization-scoped SSO provider',
-    },
-    {
-      key: 'domains',
-      label: 'Verify an email domain',
-      done: verifiedDomains.length > 0,
-      note:
-        verifiedDomains.length > 0
-          ? `${verifiedDomains.length} verified domain${verifiedDomains.length === 1 ? '' : 's'}`
-          : 'No verified domains yet',
-    },
-    {
-      key: 'scim',
-      label: 'Enable Directory Sync (SCIM)',
-      done: usableTokens.length > 0,
-      note:
-        usableTokens.length > 0
-          ? `${usableTokens.length} active token${usableTokens.length === 1 ? '' : 's'}`
-          : 'No active SCIM tokens',
-    },
-  ]
-  const doneCount = steps.filter((s) => s.done).length
+  const pending = pendingInvites(org, now)
+  const nextInvite = org.invites.find((invite) => Date.parse(invite.expiresAt) > now)
 
   return (
     <div className="stack">
-      <Card className="stack p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-semibold">{org.name} — Organization Summary</h2>
-            <p className="muted mt-0.5">
-              Slug: <code className="font-mono">{org.slug}</code>
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" onClick={() => onSectionChange('roles')}>
-              Roles
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => onSectionChange('activity')}>
-              Activity
-            </Button>
-          </div>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-lg border p-3.5">
-            <div className="muted text-xs">Organization ID</div>
-            <div className="mt-1 truncate font-mono text-xs">{org.id}</div>
-          </div>
-          <div className="rounded-lg border p-3.5">
-            <div className="muted text-xs">Members</div>
-            <div className="mt-1 text-sm font-semibold">{org.members.length} total</div>
-            <div className="muted mt-0.5 truncate text-xs">{roleSummary}</div>
-          </div>
-          <div className="rounded-lg border p-3.5">
-            <div className="muted text-xs">SCIM bindings</div>
-            <div className="mt-1 text-sm font-semibold">{usableTokens.length} active tokens</div>
-            <div className="muted mt-0.5 text-xs">{orgGroups.length} group mappings</div>
-          </div>
-          <div className="rounded-lg border p-3.5">
-            <div className="muted text-xs">SSO providers</div>
-            <div className="mt-1 text-sm font-semibold">{orgBrokers.length} org-scoped</div>
-            <div className="muted mt-0.5 text-xs">{tenantBrokers.length} tenant-wide</div>
-          </div>
-        </div>
-      </Card>
-
-      {(disabledBrokers.length > 0 || (orgTokens.length > 0 && usableTokens.length === 0)) && (
+      {error && (
         <Alert>
-          <div className="stack gap-1">
-            <strong>Attention needed</strong>
-            {disabledBrokers.length > 0 && (
-              <p>
-                {disabledBrokers.length} organization SSO provider
-                {disabledBrokers.length === 1 ? ' is' : 's are'} disabled and cannot sign users in.
-              </p>
-            )}
-            {orgTokens.length > 0 && usableTokens.length === 0 && (
-              <p>SCIM tokens exist for this organization, but all of them are revoked.</p>
-            )}
-          </div>
+          <span>Organization refresh failed. Showing previous configuration. <button className="link" onClick={onReload}>Retry</button></span>
         </Alert>
       )}
-
       <Card className="stack p-5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="font-semibold">
-            Customer onboarding · {doneCount}/{steps.length} configured
-          </h3>
+        <div className="toolbar">
+          <div className="min-w-0 wrap-anywhere">
+            <h2>{org.name}</h2>
+            <p className="muted">{org.slug} · <code>{org.id}</code></p>
+          </div>
+          <div className="actions">
+            <Button size="sm" variant="outline" onClick={() => onSectionChange('roles')}>Roles</Button>
+            <Button size="sm" variant="outline" onClick={() => onSectionChange('activity')}>Activity</Button>
+          </div>
         </div>
-        <div className="divide-y rounded-lg border">
-          {steps.map((step) => (
-            <div key={step.key} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
-              <div className="flex items-center gap-3">
-                <span
-                  className={`grid size-6 shrink-0 place-items-center rounded-full text-xs font-semibold ${
-                    step.done
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-muted text-muted-foreground'
-                  }`}
-                >
-                  {step.done ? '✓' : '○'}
-                </span>
-                <div>
-                  <div className="text-sm font-medium">{step.label}</div>
-                  <div className="muted text-xs">{step.note}</div>
-                </div>
-              </div>
-              <Button size="sm" variant="ghost" onClick={() => onSectionChange(step.key)}>
-                {step.done ? 'Review' : 'Set up'}
-              </Button>
-            </div>
-          ))}
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <button className="rounded-lg border p-4 text-left hover:bg-muted/40" onClick={() => onSectionChange('members')}>
+            <span className="muted block">Members</span>
+            <strong className="text-xl">{org.members.length}</strong>
+            <span className="link mt-1 block text-xs">{org.members.length ? 'View members' : 'Add a member'}</span>
+          </button>
+          <button className="min-w-0 rounded-lg border p-4 text-left hover:bg-muted/40" onClick={() => onSectionChange('members')}>
+            <span className="muted block">Organization admins</span>
+            <strong className="text-xl">{admins.length}</strong>
+            <span className="mt-1 block text-xs wrap-anywhere">
+              {admins.length ? admins.slice(0, 2).map((member) => member.email || member.userId).join(', ') : 'No org.admin role assigned'}
+              {admins.length > 2 && ` +${admins.length - 2} more`}
+            </span>
+          </button>
+          <button className="rounded-lg border p-4 text-left hover:bg-muted/40" onClick={() => onSectionChange('invitations')}>
+            <span className="muted block">Pending invitations</span>
+            <strong className="text-xl">{pending}</strong>
+            <span className="mt-1 block text-xs">
+              {nextInvite ? `Next expiry: ${formatDateTime(nextInvite.expiresAt)}` : 'Invite a member'}
+            </span>
+          </button>
+          <button className="min-w-0 rounded-lg border p-4 text-left hover:bg-muted/40" onClick={() => onSectionChange('domains')}>
+            <span className="muted block">Routed domains</span>
+            <strong className="text-xl">{domains.length}</strong>
+            <span className="mt-1 block text-xs wrap-anywhere">
+              {domains.length ? domains.slice(0, 2).join(', ') : 'No domains routed'}
+              {domains.length > 2 && ` +${domains.length - 2} more`}
+            </span>
+          </button>
         </div>
       </Card>
 
-      <SetupLinksCard
-        org={org}
-        links={setupLinks}
-        loading={setupLinksLoading}
-        error={setupLinksError}
-        onReload={onReloadSetupLinks}
-      />
+      <Card className="stack p-5">
+        <div className="toolbar">
+          <h2>Sign-in and provisioning</h2>
+          {!delegated && <TenantActivityLinks orgId={org.id} />}
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="stack gap-3 rounded-lg border p-4">
+            <div className="toolbar">
+              <h3 className="font-semibold">Single sign-on</h3>
+              <Badge>{ssoStatus(org.brokers)}</Badge>
+            </div>
+            <p className="muted">{org.brokers.length} organization providers · {disabled} disabled</p>
+            {org.brokers.map((broker) => (
+              <div key={broker.slug} className="flex flex-wrap justify-between gap-2 text-xs">
+                <span className="wrap-anywhere">{broker.slug} · {broker.protocol.toUpperCase()}</span>
+                <span>{broker.enabled == null ? 'Unavailable' : broker.enabled ? 'Enabled' : 'Disabled'}</span>
+              </div>
+            ))}
+            <Button size="sm" className="mt-auto self-start" variant="outline" onClick={() => onSectionChange('sso')}>
+              {delegated || org.brokers.length ? 'Review SSO' : 'Set up SSO'}
+            </Button>
+          </div>
+          <div className="stack gap-3 rounded-lg border p-4">
+            <div className="toolbar">
+              <h3 className="font-semibold">Directory sync</h3>
+              <Badge>{scimStatus(org.scimTokens, now)}</Badge>
+            </div>
+            <p className="muted">{usable} active SCIM tokens · {org.scimGroups.length} mapped groups</p>
+            {warnings.length > 0 && (
+              <div className="space-y-1 text-xs">
+                <p className="font-medium">{expired} expired · {warnings.length - expired} expiring within 30 days</p>
+                {warnings.map((token) => (
+                  <p key={token.id} className="wrap-anywhere">
+                    {token.name} · {token.status === 'Expired' ? 'Expired' : 'Expires'} {formatDateTime(token.expiresAt)}
+                  </p>
+                ))}
+              </div>
+            )}
+            <Button size="sm" className="mt-auto self-start" variant="outline" onClick={() => onSectionChange('scim')}>
+              {org.scimTokens.length ? 'Review SCIM' : 'Set up SCIM'}
+            </Button>
+          </div>
+        </div>
+        <RecentActivity orgId={org.id} delegated={delegated} />
+      </Card>
+
+      <SetupLinksCard org={org} links={org.setupLinks} loading={loading} onReload={onReload} />
+    </div>
+  )
+}
+
+const scimWrites = [
+  'scim.user.created', 'scim.user.updated', 'scim.user.reactivated', 'scim.user.deactivated',
+  'scim.group.created', 'scim.group.updated', 'scim.group.deleted',
+]
+
+function isSsoMethod(method: unknown) {
+  return method === 'saml' || method === 'oidc' || method === 'oauth2'
+}
+
+function isFailure(event: AuditEntry) {
+  return ['failure', 'failed', 'denied', 'error'].includes(event.outcome)
+}
+
+function RecentActivity({ orgId, delegated }: { orgId: string; delegated: boolean }) {
+  if (delegated) return <DelegatedActivitySummary orgId={orgId} />
+  return (
+    <div className="stack gap-3">
+      <p className="muted">Recent activity · Up to 100 matching organization events per search. Configuration alone does not confirm a sign-in or sync.</p>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <AdminActivitySummary orgId={orgId} kind="SSO" />
+        <AdminActivitySummary orgId={orgId} kind="SCIM" />
+      </div>
+    </div>
+  )
+}
+
+function DelegatedActivitySummary({ orgId }: { orgId: string }) {
+  const recent = useLoad(() => unwrap(api.GET('/api/v1/orgs/{orgId}/audit-logs', {
+    params: { path: { orgId }, query: { limit: 100 } },
+  })))
+  return (
+    <div className="stack gap-3">
+      <p className="muted">Delegated view · Only the latest 100 organization events are available. Earlier sign-ins, syncs or failures may not appear.</p>
+      {recent.error ? (
+        <Alert>
+          <span>Recent activity unavailable. <button className="link" onClick={recent.reload}>Retry</button></span>
+        </Alert>
+      ) : recent.data ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <ActivityEvidence kind="SSO" events={recent.data.items} />
+          <ActivityEvidence kind="SCIM" events={recent.data.items} />
+        </div>
+      ) : <Loading />}
+    </div>
+  )
+}
+
+function AdminActivitySummary({ orgId, kind }: { orgId: string; kind: 'SSO' | 'SCIM' }) {
+  const recent = useLoad(() => unwrap(api.GET('/api/v1/admin/audit-logs', {
+    params: { query: { organization_id: orgId, search: kind === 'SSO' ? 'auth.' : 'scim.', limit: 100 } },
+  })))
+  if (recent.error) {
+    return (
+      <Alert>
+        <span>{kind} activity unavailable. <button className="link" onClick={recent.reload}>Retry</button></span>
+      </Alert>
+    )
+  }
+  return recent.data ? <ActivityEvidence kind={kind} events={recent.data.items} /> : <Loading />
+}
+
+function ActivityEvidence({ kind, events }: { kind: 'SSO' | 'SCIM'; events: AuditEntry[] }) {
+  // Keep the same evidence as tenant analytics and inbound SCIM stats. A token read,
+  // provider test or non-SSO sign-in is not a successful provisioning or SSO event.
+  let success: AuditEntry | undefined
+  let failure: AuditEntry | undefined
+  let failures = 0
+  for (const event of events) {
+    let failed = false
+    if (kind === 'SSO') {
+      const amr = event.metadata?.amr
+      if (!isSsoMethod(event.authMethod ?? event.metadata?.auth_method) && !(Array.isArray(amr) && amr.some(isSsoMethod))) continue
+      if (event.outcome === 'success' && ['auth.signin.success', 'auth.login.succeeded'].includes(event.action)) {
+        success ??= event
+      }
+      failed = isFailure(event) && ['auth.signin.failure', 'auth.denied', 'auth.passwordless.failed'].includes(event.action)
+    } else if (event.actorType === 'scim') {
+      if (event.outcome === 'success' && scimWrites.includes(event.action)) success ??= event
+      failed = isFailure(event) && event.action === 'scim.request.failed' && event.failureReason !== '401'
+    }
+    if (failed) {
+      failure ??= event
+      failures++
+    }
+  }
+  return (
+    <div className="space-y-1 rounded-lg bg-muted/40 p-4 text-xs">
+      <p className="font-medium">{kind === 'SSO' ? 'Last successful SSO sign-in' : 'Last successful SCIM sync'}</p>
+      <p>{success ? formatDateTime(success.createdAt) : 'Not observed in recent events'}</p>
+      <p className={failure ? 'text-destructive' : 'muted'}>
+        {failures} recent {kind} failures{failure && ` · Latest ${formatDateTime(failure.createdAt)}`}
+      </p>
     </div>
   )
 }
@@ -804,17 +724,13 @@ function OverviewSection({
 function MembersSection({
   org,
   delegated,
-  delegatedMembers,
-  users,
   roles,
   loading,
   error,
   onReload,
 }: {
-  org: Organization
+  org: DelegatedOrgConsole
   delegated: boolean
-  delegatedMembers: DelegatedOrgMember[]
-  users: components['schemas']['AdminUser'][]
   roles: Role[]
   loading: boolean
   error: string
@@ -823,13 +739,6 @@ function MembersSection({
   const [adding, setAdding] = useState(false)
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState('')
-  const emails = new Map<string, string>(
-    delegated
-      ? delegatedMembers.map((m) => [m.userId, m.email])
-      : users.map((u) => [u.id, u.email]),
-  )
-  const memberIds = new Set(org.members.map((m) => m.userId))
-  const available = users.filter((u) => u.status === 'active' && !memberIds.has(u.id))
 
   async function mutate(op: () => Promise<unknown>) {
     setFailure('')
@@ -897,7 +806,7 @@ function MembersSection({
           <h2 className="font-semibold">Members ({org.members.length})</h2>
           <Button
             size="sm"
-            disabled={saving || (!delegated && !available.length) || !roles.length}
+            disabled={saving || !roles.length}
             onClick={() => {
               setFailure('')
               setAdding(true)
@@ -913,7 +822,7 @@ function MembersSection({
           />
         ) : (
           <div className="table-scroll">
-            <table>
+            <table className={responsiveRows}>
               <thead>
                 <tr>
                   <th>User</th>
@@ -923,7 +832,7 @@ function MembersSection({
               </thead>
               <tbody>
                 {org.members.map((member) => {
-                  const email = emails.get(member.userId) ?? member.userId
+                  const email = member.email || member.userId
                   return (
                     <tr key={member.id}>
                       <td>{email}</td>
@@ -1008,18 +917,7 @@ function MembersSection({
                   <Input name="email" type="email" required placeholder="user@acme.com" />
                 </Field>
               ) : (
-                <Field label="User">
-                  <Select name="userId" defaultValue="" required>
-                    <option value="" disabled>
-                      Choose a user
-                    </option>
-                    {available.map((user) => (
-                      <option key={user.id} value={user.id}>
-                        {user.email}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
+                <TenantUserPicker org={org} />
               )}
               <Field label="Organization role">
                 <Select name="roleId" defaultValue="" required>
@@ -1048,6 +946,27 @@ function MembersSection({
   )
 }
 
+function TenantUserPicker({ org }: { org: Organization }) {
+  const { data, error, loading, reload } = useLoad(() => unwrap(api.GET('/api/v1/admin/users')))
+  const memberIds = new Set(org.members.map((member) => member.userId))
+  const available = data?.filter((user) => user.status === 'active' && !memberIds.has(user.id))
+  return (
+    <>
+      {error && <Alert><span>{error} <button type="button" className="link" onClick={reload}>Retry</button></span></Alert>}
+      <Field label="User">
+        <Select name="userId" defaultValue="" required>
+          <option value="" disabled>
+            {loading ? 'Loading users…' : error ? 'Users unavailable' : available?.length ? 'Choose a user' : 'No other active users'}
+          </option>
+          {available?.map((user) => (
+            <option key={user.id} value={user.id}>{user.email}</option>
+          ))}
+        </Select>
+      </Field>
+    </>
+  )
+}
+
 function InvitesSection({
   org,
   delegated,
@@ -1066,6 +985,8 @@ function InvitesSection({
   showSecret: (secret: string) => void
 }) {
   const [inviting, setInviting] = useState(false)
+  const now = Date.now()
+  const pending = org.invites.filter((invite) => Date.parse(invite.expiresAt) > now)
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState('')
 
@@ -1134,7 +1055,7 @@ function InvitesSection({
       {loading && <Loading />}
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-3 p-5">
-          <h2 className="font-semibold">Pending invitations ({org.invites.length})</h2>
+          <h2 className="font-semibold">Pending invitations ({pending.length})</h2>
           <Button
             size="sm"
             disabled={saving || !roles.length}
@@ -1146,14 +1067,14 @@ function InvitesSection({
             <MailPlus size={15} /> Invite member
           </Button>
         </div>
-        {!org.invites.length ? (
+        {!pending.length ? (
           <Empty
             title="No pending invitations"
             description="Send an invitation to onboard a user into this organization."
           />
         ) : (
           <div className="table-scroll">
-            <table>
+            <table className={responsiveRows}>
               <thead>
                 <tr>
                   <th>Email</th>
@@ -1163,11 +1084,11 @@ function InvitesSection({
                 </tr>
               </thead>
               <tbody>
-                {org.invites.map((invite) => (
+                {pending.map((invite) => (
                   <tr key={invite.id}>
                     <td>{invite.email}</td>
                     <td>{roles.find((r) => r.id === invite.roleId)?.name ?? invite.roleId}</td>
-                    <td>{new Date(invite.expiresAt).toLocaleString()}</td>
+                    <td><span className="sm:hidden">Expires: </span>{formatDateTime(invite.expiresAt)}</td>
                     <td className="text-right">
                       <Button
                         size="sm"
@@ -1201,7 +1122,7 @@ function InvitesSection({
             <fieldset className="stack min-w-0" disabled={saving}>
               <Field
                 label="Email address"
-                hint="Copy the one-time token and share it securely. Tokens expire in 7 days."
+                hint="Copy the one-time token and share it securely. The recipient needs a matching verified email. Tokens expire in 7 days."
               >
                 <Input name="email" type="email" required />
               </Field>
@@ -1335,7 +1256,7 @@ function RolesSection({
           />
         ) : (
           <div className="table-scroll">
-            <table>
+            <table className={responsiveRows}>
               <thead>
                 <tr>
                   <th>Role</th>
@@ -1469,11 +1390,17 @@ function RolesSection({
   )
 }
 
+function TenantProviderCount() {
+  const { data, loading, error, reload } = useLoad(() => unwrap(api.GET('/api/v1/admin/brokers')))
+  if (loading) return null
+  if (error) return <> · Tenant providers unavailable. <button className="link" onClick={reload}>Retry</button></>
+  return <> · Tenant-wide providers: {data?.filter(isTenantWideBroker).length}</>
+}
+
 function SsoSection({
   org,
   delegated,
   orgBrokers,
-  tenantBrokers,
   loading,
   error,
   onReload,
@@ -1481,7 +1408,6 @@ function SsoSection({
   org: Organization
   delegated: boolean
   orgBrokers: Broker[]
-  tenantBrokers: Broker[]
   loading: boolean
   error: string
   onReload: () => void
@@ -1594,7 +1520,7 @@ function SsoSection({
       <div className="toolbar">
         <p className="muted">
           Organization-scoped SSO providers ({orgBrokers.length})
-          {!delegated && ` · Tenant-wide providers available: ${tenantBrokers.length}`}
+          {!delegated && <TenantProviderCount />}
         </p>
         {!delegated && (
           <Button size="sm" onClick={() => openSave()} disabled={loading || !!error}>
@@ -1620,7 +1546,7 @@ function SsoSection({
           />
         ) : (
           <div className="table-scroll">
-            <table>
+            <table className={responsiveRows}>
               <thead>
                 <tr>
                   <th>Connection</th>
@@ -1641,8 +1567,8 @@ function SsoSection({
                       <Badge variant="secondary">{broker.protocol.toUpperCase()}</Badge>
                     </td>
                     <td>
-                      <Badge variant={broker.enabled === false ? 'secondary' : 'default'}>
-                        {broker.enabled === false ? 'Disabled' : 'Enabled'}
+                      <Badge variant={broker.enabled ? 'default' : 'secondary'}>
+                        {broker.enabled == null ? 'Unavailable' : broker.enabled ? 'Enabled' : 'Disabled'}
                       </Badge>
                     </td>
                     <td>
@@ -1865,7 +1791,7 @@ function ScimSection({
   delegated,
   issuer,
   tokens,
-  groups,
+  groups: scopedGroups,
   roles,
   loading,
   error,
@@ -1887,6 +1813,14 @@ function ScimSection({
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const provisioningURL = `${issuer.replace(/\/$/, '')}/scim/v2`
+  // Tenant admins can also map groups provisioned for this org but not yet mapped.
+  const allGroups = useLoad(() =>
+    delegated ? Promise.resolve(scopedGroups) : unwrap(api.GET('/api/v1/admin/scim/groups')),
+  )
+  const groups = delegated ? scopedGroups : allGroups.data?.filter(
+    (group) => group.organizationId === org.id || group.scopedOrganizationId === org.id,
+  )
+  const now = Date.now()
 
   async function createToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -1967,6 +1901,7 @@ function ScimSection({
         }),
       )
       onReload()
+      allGroups.reload()
     } catch (err) {
       setFailure(err instanceof Error ? err.message : 'Failed to update group mapping')
     } finally {
@@ -2015,7 +1950,7 @@ function ScimSection({
           />
         ) : (
           <div className="table-scroll">
-            <table>
+            <table className={responsiveRows}>
               <thead>
                 <tr>
                   <th>Name</th>
@@ -2033,17 +1968,18 @@ function ScimSection({
                       <code>{token.prefix}</code>
                     </td>
                     <td>
-                      <Badge variant={token.revokedAt ? 'secondary' : 'default'}>
-                        {token.revokedAt ? 'Revoked' : 'Active'}
+                      <Badge variant={tokenStatus(token, now) === 'Active' ? 'default' : 'secondary'}>
+                        {tokenStatus(token, now)}
                       </Badge>
+                      {token.expiresAt && <div className="muted">{formatDateTime(token.expiresAt)}</div>}
                     </td>
                     <td className="muted text-xs">
-                      {token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : 'Never'}
+                      <span className="sm:hidden">Last used: </span>{token.lastUsedAt ? formatDateTime(token.lastUsedAt) : 'Never'}
                     </td>
                     <td className="text-right">
                       {!token.revokedAt && (
                         <div className="flex justify-end gap-1">
-                          {!delegated && (
+                          {!delegated && tokenStatus(token, now) !== 'Expired' && (
                             <Button
                               size="sm"
                               variant="outline"
@@ -2074,16 +2010,20 @@ function ScimSection({
 
       <Card>
         <div className="p-5">
-          <h3 className="font-semibold">Synced groups ({groups.length})</h3>
+          <h3 className="font-semibold">Synced groups {groups && `(${groups.length})`}</h3>
         </div>
-        {!groups.length ? (
+        {allGroups.error ? (
+          <Alert>
+            <span>{allGroups.error} <button className="link" onClick={allGroups.reload}>Retry</button></span>
+          </Alert>
+        ) : !groups ? <Loading /> : !groups.length ? (
           <Empty
             title="No synced groups"
             description="Groups pushed via SCIM for this organization appear here."
           />
         ) : (
           <div className="table-scroll">
-            <table>
+            <table className={responsiveRows}>
               <thead>
                 <tr>
                   <th>Group</th>
@@ -2095,7 +2035,7 @@ function ScimSection({
                 {groups.map((group) => (
                   <tr key={group.id}>
                     <td className="font-medium">{group.displayName}</td>
-                    <td>{group.memberCount}</td>
+                    <td><span className="sm:hidden">Members: </span>{group.memberCount}</td>
                     <td>
                       {delegated ? (
                         <span>{roles.find((r) => r.id === group.roleId)?.name || 'No role mapping'}</span>
@@ -2293,7 +2233,7 @@ function DomainsSection({
           />
         ) : (
           <div className="table-scroll">
-            <table>
+            <table className={responsiveRows}>
               <thead>
                 <tr>
                   <th>Domain</th>
@@ -2326,9 +2266,9 @@ function DomainsSection({
                         <td className="font-medium">{domain}</td>
                         <td>{provider?.slug || '—'}</td>
                         <td>
-                          <Badge variant="default">Configured</Badge>
+                          <Badge variant="secondary">{provider?.enabled ? 'Routed' : 'Configured'}</Badge>
                         </td>
-                        <td className="muted text-xs">Verified on provider</td>
+                        <td className="muted text-xs"><span className="sm:hidden">TXT record: </span>Not shown</td>
                       </tr>
                     )
                   })}
@@ -2344,6 +2284,7 @@ function DomainsSection({
 function ActivitySection({ org, delegated }: { org: Organization; delegated: boolean }) {
   const [search, setSearch] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
+  const serverSearch = delegated ? '' : appliedSearch
   const [items, setItems] = useState<AuditEntry[]>([])
   const [nextCursor, setNextCursor] = useState<string>()
   const [loading, setLoading] = useState(true)
@@ -2366,7 +2307,7 @@ function ActivitySection({ org, delegated }: { org: Organization; delegated: boo
               query: {
                 organization_id: org.id,
                 limit: 50,
-                ...(appliedSearch ? { search: appliedSearch } : {}),
+                ...(serverSearch ? { search: serverSearch } : {}),
               },
             },
           }),
@@ -2386,11 +2327,12 @@ function ActivitySection({ org, delegated }: { org: Organization; delegated: boo
     return () => {
       active = false
     }
-  }, [org.id, delegated, appliedSearch])
+  }, [org.id, delegated, serverSearch])
 
   async function loadMore() {
     if (!nextCursor || delegated) return
     setLoading(true)
+    setError('')
     try {
       const res = await unwrap(
         api.GET('/api/v1/admin/audit-logs', {
@@ -2438,7 +2380,8 @@ function ActivitySection({ org, delegated }: { org: Organization; delegated: boo
           <Input
             type="search"
             className="max-w-xs"
-            placeholder="Filter activity…"
+            aria-label="Filter activity"
+            placeholder={delegated ? 'Action, actor ID or outcome' : 'Filter activity…'}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -2446,28 +2389,26 @@ function ActivitySection({ org, delegated }: { org: Organization; delegated: boo
             Filter
           </Button>
         </form>
-        {!delegated && (
-          <a
-            className="link text-sm"
-            href={`${consoleBase}/audit-logs?organization_id=${encodeURIComponent(org.id)}`}
-          >
-            Open in tenant Audit Logs
-          </a>
-        )}
+        {!delegated && <TenantActivityLinks orgId={org.id} />}
       </div>
+      {delegated && (
+        <p className="muted">
+          Delegated view · Only the latest 50 organization events are shown. Filtering searches this page, not the full audit history.
+        </p>
+      )}
       {error && <Alert>{error}</Alert>}
-      {loading && !visibleItems.length ? (
+      {error && !visibleItems.length ? null : loading && !visibleItems.length ? (
         <Loading />
       ) : (
         <Card>
           {!visibleItems.length ? (
             <Empty
-              title="No activity recorded"
-              description="Audit events scoped to this organization will appear here."
+              title={appliedSearch ? 'No matching events' : 'No recent activity'}
+              description={delegated ? 'No matches in the latest 50 organization events.' : 'Only events scoped to this organization appear here.'}
             />
           ) : (
             <div className="table-scroll">
-              <table>
+              <table className={responsiveRows}>
                 <thead>
                   <tr>
                     <th>Time</th>
@@ -2485,9 +2426,9 @@ function ActivitySection({ org, delegated }: { org: Organization; delegated: boo
                       <td>
                         <code className="text-xs">{item.action}</code>
                       </td>
-                      <td className="text-xs">{item.actorId || '—'}</td>
+                      <td className="text-xs"><span className="sm:hidden">Actor: </span>{item.actorId || '—'}</td>
                       <td>
-                        <Badge variant={item.outcome === 'failure' ? 'destructive' : 'secondary'}>
+                        <Badge variant={isFailure(item) ? 'destructive' : 'secondary'}>
                           {item.outcome}
                         </Badge>
                       </td>
@@ -2540,12 +2481,12 @@ function SettingsSection({
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="rounded-lg border p-4">
             <div className="muted text-xs">Display name</div>
-            <div className="mt-1 font-medium">{org.name}</div>
+            <div className="mt-1 font-medium wrap-anywhere">{org.name}</div>
           </div>
           <div className="rounded-lg border p-4">
             <div className="muted text-xs">Slug</div>
-            <div className="mt-1 flex items-center justify-between gap-2">
-              <code className="font-mono text-sm">{org.slug}</code>
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+              <code className="font-mono text-sm wrap-anywhere">{org.slug}</code>
               <CopyButton value={org.slug} />
             </div>
           </div>
@@ -2561,7 +2502,7 @@ function SettingsSection({
           <div className="rounded-lg border p-4">
             <div className="muted text-xs">Members &amp; Invites</div>
             <div className="mt-1 text-sm font-medium">
-              {org.members.length} members · {org.invites.length} invites
+              {org.members.length} members · {pendingInvites(org, Date.now())} pending invites
             </div>
           </div>
           <div className="rounded-lg border p-4">
@@ -2573,7 +2514,7 @@ function SettingsSection({
           <div className="rounded-lg border p-4">
             <div className="muted text-xs">Directory Sync</div>
             <div className="mt-1 text-sm font-medium">
-              {orgTokens.filter((t) => !t.revokedAt).length} active SCIM tokens
+              SCIM · {scimStatus(orgTokens, Date.now())}
             </div>
           </div>
         </div>
