@@ -137,12 +137,6 @@ export function AuditLogs() {
       }
     }
     window.addEventListener('popstate', restore)
-    const [tzPref, setTzPref] = useState(() => getTimezonePref())
-  const tz = tzPref === 'UTC' ? 'UTC' : tzPref === 'local' ? detectedBrowserTimezone() : tzPref || activeTimezone()
-  function toggleTz(next: 'local' | 'UTC') {
-    setTimezonePref(next)
-    setTzPref(next)
-  }
   return () => window.removeEventListener('popstate', restore)
   }, [applied, cursor])
 
@@ -158,12 +152,6 @@ export function AuditLogs() {
       setOrganizations(orgs)
       setClients(apps)
     })
-    const [tzPref, setTzPref] = useState(() => getTimezonePref())
-  const tz = tzPref === 'UTC' ? 'UTC' : tzPref === 'local' ? detectedBrowserTimezone() : tzPref || activeTimezone()
-  function toggleTz(next: 'local' | 'UTC') {
-    setTimezonePref(next)
-    setTzPref(next)
-  }
   return () => {
       active = false
     }
@@ -182,12 +170,6 @@ export function AuditLogs() {
         if (active) setError(err instanceof Error ? err.message : 'Audit logs are unavailable.')
       },
     )
-    const [tzPref, setTzPref] = useState(() => getTimezonePref())
-  const tz = tzPref === 'UTC' ? 'UTC' : tzPref === 'local' ? detectedBrowserTimezone() : tzPref || activeTimezone()
-  function toggleTz(next: 'local' | 'UTC') {
-    setTimezonePref(next)
-    setTzPref(next)
-  }
   return () => {
       active = false
     }
@@ -212,12 +194,6 @@ export function AuditLogs() {
         if (!controller.signal.aborted) setLookup({ id: selected, error: String(err) })
       },
     )
-    const [tzPref, setTzPref] = useState(() => getTimezonePref())
-  const tz = tzPref === 'UTC' ? 'UTC' : tzPref === 'local' ? detectedBrowserTimezone() : tzPref || activeTimezone()
-  function toggleTz(next: 'local' | 'UTC') {
-    setTimezonePref(next)
-    setTzPref(next)
-  }
   return () => controller.abort()
   }, [selected, matchingRow])
 
@@ -640,12 +616,6 @@ function DiagnosisCard({ entry }: { entry: Entry }) {
     }
   }
 
-  const [tzPref, setTzPref] = useState(() => getTimezonePref())
-  const tz = tzPref === 'UTC' ? 'UTC' : tzPref === 'local' ? detectedBrowserTimezone() : tzPref || activeTimezone()
-  function toggleTz(next: 'local' | 'UTC') {
-    setTimezonePref(next)
-    setTzPref(next)
-  }
   return (
     <div
       className={
@@ -670,13 +640,7 @@ function DiagnosisCard({ entry }: { entry: Entry }) {
       <div className="flex flex-wrap items-center gap-2">
         {diagnosis.actions.map((action, index) => {
           if (action.type === 'navigate') {
-            const [tzPref, setTzPref] = useState(() => getTimezonePref())
-  const tz = tzPref === 'UTC' ? 'UTC' : tzPref === 'local' ? detectedBrowserTimezone() : tzPref || activeTimezone()
-  function toggleTz(next: 'local' | 'UTC') {
-    setTimezonePref(next)
-    setTzPref(next)
-  }
-  return (
+            return (
               <Button key={`${action.type}-${index}`} asChild size="sm" variant="outline">
                 <a href={action.path}>
                   {action.label} <ExternalLink size={13} />
@@ -685,13 +649,7 @@ function DiagnosisCard({ entry }: { entry: Entry }) {
             )
           }
           const actState = status[index]?.state ?? 'idle'
-          const [tzPref, setTzPref] = useState(() => getTimezonePref())
-  const tz = tzPref === 'UTC' ? 'UTC' : tzPref === 'local' ? detectedBrowserTimezone() : tzPref || activeTimezone()
-  function toggleTz(next: 'local' | 'UTC') {
-    setTimezonePref(next)
-    setTzPref(next)
-  }
-  return (
+          return (
             <Button
               key={`${action.type}-${index}`}
               type="button"
