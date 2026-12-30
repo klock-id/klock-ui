@@ -3732,6 +3732,31 @@ export interface components {
             preTokenWebhookSecret?: string;
             preTokenWebhookFailOpen?: boolean;
         };
+        /** @description Partial security policy update; omitted fields keep their stored values. */
+        SecurityPolicyUpdate: {
+            blockBreachedPasswords?: boolean;
+            maxConcurrentSessions?: number;
+            selfSignup?: boolean;
+            allowedOrigins?: string[];
+            botProvider?: string;
+            siteKey?: string;
+            botSecret?: string;
+            autoLinkVerifiedEmails?: boolean;
+            /**
+             * @description Per-tenant MFA enforcement policy
+             * @enum {string}
+             */
+            mfaPolicy?: "optional" | "required_all" | "required_non_sso";
+            smsOtpEnabled?: boolean;
+            failedLoginLimit?: number;
+            failedLoginWindowSeconds?: number;
+            lockoutSeconds?: number;
+            credentialIpRateLimit?: number;
+            credentialIpRateWindowSeconds?: number;
+            preTokenWebhookUrl?: string;
+            preTokenWebhookSecret?: string;
+            preTokenWebhookFailOpen?: boolean;
+        };
         AuditPage: {
             items: components["schemas"]["AuditEntry"][];
             nextCursor?: string;
@@ -6711,7 +6736,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SecurityPolicy"];
+                "application/json": components["schemas"]["SecurityPolicyUpdate"];
             };
         };
         responses: {
