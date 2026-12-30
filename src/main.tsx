@@ -50,6 +50,7 @@ import { Roles } from './pages/Roles'
 import { Clients } from './pages/Clients'
 import { ClientScopes } from './pages/ClientScopes'
 import { MyApps } from './pages/MyApps'
+import { MyVault } from './pages/MyVault'
 import { Brokers } from './pages/Brokers'
 import { AuditLogs } from './pages/AuditLogs'
 import { Analytics } from './pages/Analytics'
@@ -232,6 +233,14 @@ const pages: {
     view: MyApps as unknown as PageView,
     group: 'personal',
     description: 'Launch published single sign-on applications assigned to your role or account.',
+  },
+  {
+    key: 'vault',
+    title: 'My Vault',
+    icon: LockKeyhole,
+    view: MyVault as unknown as PageView,
+    group: 'personal',
+    description: 'Zero-knowledge personal and organization secrets encrypted client-side.',
   },
   {
     key: 'account',
@@ -592,11 +601,13 @@ function UserMenu({
   me,
   onAccount,
   onMyApps,
+  onMyVault,
   onSignOut,
 }: {
   me: Session
   onAccount: () => void
   onMyApps?: () => void
+  onMyVault?: () => void
   onSignOut?: () => void
 }) {
   function close(event: MouseEvent) {
@@ -631,6 +642,18 @@ function UserMenu({
             }}
           >
             <AppWindow size={15} /> My Apps
+          </button>
+        )}
+        {onMyVault && (
+          <button
+            type="button"
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-muted"
+            onClick={(event) => {
+              close(event)
+              onMyVault()
+            }}
+          >
+            <LockKeyhole size={15} /> My Vault
           </button>
         )}
         <button
@@ -1315,9 +1338,11 @@ function RolePill({ admin, delegated = false }: { admin: boolean; delegated?: bo
   )
 }
 
-function resolveMemberSection(pathname: string): 'account' | 'apps' {
+function resolveMemberSection(pathname: string): 'account' | 'apps' | 'vault' {
   const last = pathname.split('/').filter(Boolean).at(-1) || ''
-  return last === 'apps' || last === 'my-apps' ? 'apps' : 'account'
+  if (last === 'apps' || last === 'my-apps') return 'apps'
+  if (last === 'vault' || last === 'my-vault') return 'vault'
+  return 'account'
 }
 
 type PaletteItem = {
@@ -1514,10 +1539,19 @@ function CommandPalette({
   )
 }
 
-function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: () => void }) {
-  const [section, setSection] = useState<'account' | 'apps'>(() =>
-    resolveMemberSection(location.pathname),
-  )
+function MemberConsole({
+  me,
+  vaultEnabled,
+  onSessionChange,
+}: {
+  me: Session
+  vaultEnabled: boolean
+  onSessionChange: () => void
+}) {
+  const [section, setSection] = useState<'account' | 'apps' | 'vault'>(() => {
+    const initial = resolveMemberSection(location.pathname)
+    return initial === 'vault' && !vaultEnabled ? 'account' : initial
+  })
   const [open, setOpen] = useState(false)
   const [prefersCollapsed, setCollapsed] = useState(
     () => localStorage.getItem('klock.sidebar.collapsed') === 'true',
@@ -1541,28 +1575,32 @@ function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: 
     }
   }, [section])
   useEffect(() => {
-    document.title = `${section === 'apps' ? 'My Apps' : 'My account & security'} · Klock.id`
+    document.title = `${section === 'apps' ? 'My Apps' : section === 'vault' ? 'My Vault' : 'My account & security'} · Klock.id`
   }, [section])
   useEffect(() => {
     const onPop = () => {
-      setSection(resolveMemberSection(location.pathname))
+      const next = resolveMemberSection(location.pathname)
+      setSection(next === 'vault' && !vaultEnabled ? 'account' : next)
       setOpen(false)
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
-  }, [])
+  }, [vaultEnabled])
   function persistCollapsed(value: boolean) {
     setCollapsed(value)
     localStorage.setItem('klock.sidebar.collapsed', String(value))
   }
-  function navigate(next: 'account' | 'apps' | 'my-apps') {
-    const canonical: 'account' | 'apps' = next === 'my-apps' ? 'apps' : next
+  function navigate(next: 'account' | 'apps' | 'vault' | 'my-apps' | 'my-vault') {
+    const canonical: 'account' | 'apps' | 'vault' =
+      next === 'my-apps' ? 'apps' : next === 'my-vault' ? 'vault' : next
+    if (canonical === 'vault' && !vaultEnabled) return
     if (canonical !== section) history.pushState(null, '', personalPath(canonical))
     setSection(canonical)
     setOpen(false)
   }
-  const memberItems: Array<{ key: 'apps' | 'account'; title: string; icon: typeof AppWindow }> = [
+  const memberItems: Array<{ key: 'apps' | 'vault' | 'account'; title: string; icon: typeof AppWindow }> = [
     { key: 'apps', title: 'My Apps', icon: AppWindow },
+    ...(vaultEnabled ? [{ key: 'vault' as const, title: 'My Vault', icon: LockKeyhole }] : []),
     { key: 'account', title: 'My account & security', icon: ShieldCheck },
   ]
   return (
@@ -1623,6 +1661,7 @@ function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: 
           <UserMenu
             me={me}
             onMyApps={() => navigate('apps')}
+            onMyVault={vaultEnabled ? () => navigate('vault') : undefined}
             onAccount={() => navigate('account')}
           />
         </div>
@@ -1735,15 +1774,21 @@ function MemberConsole({ me, onSessionChange }: { me: Session; onSessionChange: 
             <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
               Personal
             </p>
-            <h1 className="mt-1">{section === 'apps' ? 'My Apps' : 'My account & security'}</h1>
+            <h1 className="mt-1">
+              {section === 'apps' ? 'My Apps' : section === 'vault' ? 'My Vault' : 'My account & security'}
+            </h1>
             <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
               {section === 'apps'
                 ? 'Launch published single sign-on applications assigned to your account.'
-                : 'Manage your profile, authentication factors, passkeys, linked identities, and active sessions.'}
+                : section === 'vault'
+                  ? 'Zero-knowledge personal and organization secrets encrypted client-side.'
+                  : 'Manage your profile, authentication factors, passkeys, linked identities, and active sessions.'}
             </p>
           </div>
           {section === 'apps' ? (
             <MyApps userId={me.id} />
+          ) : section === 'vault' && vaultEnabled ? (
+            <MyVault userId={me.id} email={me.email} orgId={me.orgId} tenantSlug={tenantSlug} />
           ) : (
             <Account me={me} onSessionChange={onSessionChange} />
           )}
@@ -1773,6 +1818,7 @@ const LEGACY_PAGE_ALIASES: Record<string, string> = {
   notifications: 'branding',
   features: 'settings',
   'my-apps': 'apps',
+  'my-vault': 'vault',
   audit: 'audit-logs',
 }
 
@@ -1814,17 +1860,18 @@ function resolveOrgScope(pathname: string): { orgRef: string; section: OrgSectio
   return { orgRef, section }
 }
 
-function SidebarGroup({ groupKey, expanded, collapsed, current, toggle, navigate }: {
+function SidebarGroup({ groupKey, expanded, collapsed, current, vaultEnabled, toggle, navigate }: {
   groupKey: GroupKey
   expanded: boolean
   collapsed: boolean
   current: string
+  vaultEnabled?: boolean
   toggle: () => void
   navigate: (key: string) => void
 }) {
   const group = groupDefs[groupKey]
   const Icon = group.icon
-  const items = pages.filter((item) => item.group === groupKey)
+  const items = pages.filter((item) => item.group === groupKey && (item.key !== 'vault' || vaultEnabled))
   const active = items.some((item) => item.key === current)
   const popover = useRef<HTMLDivElement>(null)
   const flyoutId = `sidebar-${groupKey}`
@@ -1864,7 +1911,7 @@ function SidebarGroup({ groupKey, expanded, collapsed, current, toggle, navigate
           {collapsed && <p className="px-3 py-2 text-xs font-medium text-muted-foreground">{group.title}</p>}
           {items.map((item) => (
             <a key={item.key}
-              href={groupKey === 'personal' ? personalPath(item.key as 'apps' | 'account') : `${consoleBase}/${item.key}`}
+              href={groupKey === 'personal' ? personalPath(item.key as 'apps' | 'vault' | 'account') : `${consoleBase}/${item.key}`}
               onClick={(event) => {
                 if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
                 event.preventDefault()
@@ -1899,6 +1946,7 @@ function Console({
   onSessionChange: () => void
 }) {
   const delegated = !admin
+  const vaultEnabled = Boolean(config.features?.vault)
   const delegatedOrgs = me.adminOrganizations ?? []
   const [slug, setSlug] = useState(() =>
     resolvePageKey(location.pathname.split('/').filter(Boolean).at(-1) || 'overview'),
@@ -1909,7 +1957,7 @@ function Console({
       return resolved ? { orgRef: resolved.orgRef, section: resolved.section } : null
     }
     const rawLast = location.pathname.split('/').filter(Boolean).at(-1) || ''
-    if (rawLast === 'account' || rawLast === 'apps' || rawLast === 'my-apps') return null
+    if (rawLast === 'account' || rawLast === 'apps' || rawLast === 'my-apps' || rawLast === 'vault' || rawLast === 'my-vault') return null
     if (resolved) {
       const match = findOrg(delegatedOrgs, resolved.orgRef)
       if (match) {
@@ -2002,7 +2050,7 @@ function Console({
       return
     }
     if (delegated) {
-      if (page.key === 'apps' || page.key === 'account') {
+      if (page.key === 'apps' || page.key === 'vault' || page.key === 'account') {
         const expectedPath = personalPath(page.key)
         if (location.pathname !== expectedPath) {
           history.replaceState(history.state, '', `${expectedPath}${location.search}`)
@@ -2011,7 +2059,7 @@ function Console({
       return
     }
     const expectedPath =
-      page.key === 'apps' || page.key === 'account'
+      page.key === 'apps' || page.key === 'vault' || page.key === 'account'
         ? personalPath(page.key)
         : `${consoleBase}/${page.key}`
     if (location.pathname !== expectedPath) {
@@ -2056,7 +2104,7 @@ function Console({
       const nextOrgScope = resolveOrgScope(location.pathname)
       if (delegated) {
         const raw = location.pathname.split('/').filter(Boolean).at(-1) || ''
-        if (!nextOrgScope && (raw === 'account' || raw === 'apps' || raw === 'my-apps')) {
+        if (!nextOrgScope && (raw === 'account' || raw === 'apps' || raw === 'my-apps' || raw === 'vault' || raw === 'my-vault')) {
           setOrgScope(null)
           setSlug(resolvePageKey(raw))
         } else if (nextOrgScope) {
@@ -2122,7 +2170,7 @@ function Console({
 
   function navigate(key: string) {
     const normalized = resolvePageKey(key)
-    if (delegated && normalized !== 'account' && normalized !== 'apps') {
+    if (delegated && normalized !== 'account' && normalized !== 'apps' && normalized !== 'vault') {
       const fallbackOrgRef =
         orgScope?.orgSlug ||
         orgScope?.orgId ||
@@ -2137,7 +2185,7 @@ function Console({
     const next = pages.find((item) => item.key === normalized) ?? pages[0]
     if (orgScope || next.key !== slug) {
       const nextPath =
-        next.key === 'apps' || next.key === 'account'
+        next.key === 'apps' || next.key === 'vault' || next.key === 'account'
           ? personalPath(next.key)
           : `${consoleBase}/${next.key}`
       history.pushState(null, '', nextPath)
@@ -2259,6 +2307,7 @@ function Console({
       onSelect: () => openOrgConsole(org.slug || org.id, 'overview'),
     })),
     { id: 'personal-apps', label: 'My Apps', hint: 'Personal', onSelect: () => navigate('apps') },
+    ...(vaultEnabled ? [{ id: 'personal-vault', label: 'My Vault', hint: 'Personal', onSelect: () => navigate('vault') }] : []),
     {
       id: 'personal-account',
       label: 'My account & security',
@@ -2327,6 +2376,7 @@ function Console({
           <UserMenu
             me={me}
             onMyApps={() => navigate('apps')}
+            onMyVault={vaultEnabled ? () => navigate('vault') : undefined}
             onAccount={() => navigate('account')}
             onSignOut={() => {
               setOrgScope(null)
@@ -2438,7 +2488,7 @@ function Console({
           {(Object.keys(groupDefs) as GroupKey[]).map((key) =>
             (!(orgScope || delegated) || key === 'personal') && (
               <SidebarGroup key={key} groupKey={key} current={orgScope ? '' : page.key}
-                collapsed={collapsed} expanded={openGroups[key]} toggle={() => toggleGroup(key)}
+                collapsed={collapsed} expanded={openGroups[key]} vaultEnabled={vaultEnabled} toggle={() => toggleGroup(key)}
                 navigate={navigate} />
             )
           )}
@@ -2520,6 +2570,8 @@ function Console({
                 <Users navigate={navigate} onOpenOrgConsole={openOrgConsole} />
               ) : page.key === 'apps' ? (
                 <MyApps userId={me.id} admin={admin} onOpenClients={() => navigate('applications')} />
+              ) : page.key === 'vault' ? (
+                <MyVault userId={me.id} email={me.email} orgId={me.orgId} tenantSlug={tenantSlug} />
               ) : (
                 <Page navigate={navigate} issuer={issuer} />
               )}
@@ -2574,7 +2626,8 @@ function App() {
   useEffect(() => {
     if (isOrgSetup) return
     async function boot() {
-      const isPersonalRoot = location.pathname === '/apps' || location.pathname === '/account'
+      const isPersonalRoot =
+        location.pathname === '/apps' || location.pathname === '/vault' || location.pathname === '/account'
       if (!tenantSlug || tenantSlug === 'default') {
         const required = await setupRequired()
         if (required) {
@@ -2610,7 +2663,8 @@ function App() {
       setState({ me, choices, admin, delegatedOrgAdmin })
     }
     boot().catch((err) => {
-      const isPersonalRoot = location.pathname === '/apps' || location.pathname === '/account'
+      const isPersonalRoot =
+        location.pathname === '/apps' || location.pathname === '/vault' || location.pathname === '/account'
       if (err instanceof RequestError && err.status === 404 && !tenantSlug && !isPersonalRoot) {
         setChooseTenant(true)
         return
@@ -2638,7 +2692,11 @@ function App() {
         onSessionChange={refreshSession}
       />
     ) : (
-      <MemberConsole me={state.me} onSessionChange={refreshSession} />
+      <MemberConsole
+        me={state.me}
+        vaultEnabled={Boolean(config.features?.vault)}
+        onSessionChange={refreshSession}
+      />
     )
   }
   return (
