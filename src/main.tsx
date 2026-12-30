@@ -63,6 +63,14 @@ import { Notifications } from './pages/Notifications'
 import { FirstRunSetup, setupRequired } from './pages/FirstRunSetup'
 import { OrgSetupPortal } from './pages/OrgSetupPortal'
 import { serializeCredential, toRequestOptions } from './lib/webauthn'
+import {
+  buildSafeSsoHref,
+  csrfCookieName,
+  safeDecodeSegment,
+  safeGetStorage,
+  safeSetStorage,
+  themeCookieDomain,
+} from './lib/console'
 import './style.css'
 
 type Config = components['schemas']['SystemConfig']
@@ -266,13 +274,12 @@ function Brand() {
 function storedTheme(): 'dark' | 'light' | null {
   const match = document.cookie.match(/(?:^|;\s*)klk_theme=(dark|light)/)
   if (match) return match[1] as 'dark' | 'light'
-  const local = localStorage.getItem('theme')
+  const local = safeGetStorage('theme')
   return local === 'dark' || local === 'light' ? local : null
 }
 function writeTheme(value: 'dark' | 'light') {
-  localStorage.setItem('theme', value)
-  const parts = location.hostname.split('.')
-  const domain = parts.length > 1 ? `; domain=.${parts.slice(-2).join('.')}` : ''
+  safeSetStorage('theme', value)
+  const domain = themeCookieDomain(location.hostname)
   document.cookie = `klk_theme=${value}; path=/; max-age=31536000; samesite=lax${domain}`
 }
 function ModeButton() {
@@ -703,7 +710,8 @@ async function signOutCurrent() {
 }
 
 function finishCookieSession(setError: (msg: string) => void) {
-  if (document.cookie.split(/;\s*/).some((c) => c.startsWith(`__Host-klk_csrf_${tenantSlug}=`))) {
+  const csrfPrefix = `${csrfCookieName(tenantSlug)}=`
+  if (document.cookie.split(/;\s*/).some((c) => c.startsWith(csrfPrefix))) {
     location.reload()
   } else {
     setError('A secure session cookie could not be saved. Open the console over HTTPS.')
@@ -716,7 +724,6 @@ function Login({ config }: { config: Config }) {
   const [ticket, setTicket] = useState('')
   const [methods, setMethods] = useState<string[]>([])
   const [mfaMode, setMfaMode] = useState<'totp' | 'email_otp'>('totp')
-  const [emailOtpSent, setEmailOtpSent] = useState(false)
   const [enrollToken, setEnrollToken] = useState('')
   const [enrollData, setEnrollData] = useState<{ url: string; backupCodes: string[] }>()
   const [pendingCreds, setPendingCreds] = useState<{ email: string; password: string }>()
@@ -753,11 +760,13 @@ function Login({ config }: { config: Config }) {
 
   function handleMfaOrSignedIn(result: unknown) {
     if (result && typeof result === 'object' && 'mfaTicket' in result) {
-      const mfa = result as { mfaTicket: string; methods?: string[] }
-      const list = mfa.methods ?? []
+      const mfa = result as { mfaTicket: string; methods?: string[]; mfaMethods?: string[] }
+      const list = mfa.methods ?? mfa.mfaMethods ?? []
+      const hasTotp = list.includes('totp')
+      const hasEmailOtp = list.includes('email_otp')
       setTicket(mfa.mfaTicket)
       setMethods(list)
-      setMfaMode(list.includes('totp') || !list.includes('email_otp') ? 'totp' : 'email_otp')
+      setMfaMode(!hasTotp && hasEmailOtp ? 'email_otp' : 'totp')
       setMode('mfa')
       return
     }
@@ -842,19 +851,11 @@ function Login({ config }: { config: Config }) {
     try {
       if (mode === 'mfa') {
         const code = String(form.get('code') ?? '').replace(/[\s-]+/g, '')
-        if (mfaMode === 'email_otp') {
-          await unwrap(
-            api.POST('/auth/mfa/email-otp/verify', {
-              body: { code },
-            }),
-          )
-        } else {
-          await unwrap(
-            api.POST('/auth/mfa/verify', {
-              body: { mfaTicket: ticket, code },
-            }),
-          )
-        }
+        await unwrap(
+          api.POST('/auth/mfa/verify', {
+            body: { mfaTicket: ticket, code },
+          }),
+        )
         finishCookieSession(setError)
         return
       }
@@ -914,7 +915,7 @@ function Login({ config }: { config: Config }) {
         setEmail(clean)
         try {
           const res = await unwrap(api.POST('/auth/discover', { body: { email: clean } }))
-          if (res.matched && res.startUrl) {
+          if (res.matched && res.startUrl && buildSafeSsoHref(res.startUrl, tenantBase, location.href)) {
             const displayName = res.name || res.provider || 'SSO'
             setSsoMatch({
               name: displayName,
@@ -984,7 +985,7 @@ function Login({ config }: { config: Config }) {
   }
 
   const ssoHref = ssoMatch
-    ? `${ssoMatch.url}${ssoMatch.url.includes('?') ? '&' : '?'}return_to=${encodeURIComponent(location.href)}`
+    ? buildSafeSsoHref(ssoMatch.url, tenantBase, location.href)
     : ''
 
   return (
@@ -1030,7 +1031,7 @@ function Login({ config }: { config: Config }) {
       )}
       {mode === 'mfa' ? (
         <>
-          {methods.includes('email_otp') && (
+          {methods.includes('totp') && methods.includes('email_otp') && (
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
@@ -1040,28 +1041,9 @@ function Login({ config }: { config: Config }) {
               >
                 Authenticator app
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={mfaMode === 'email_otp' ? 'default' : 'outline'}
-                onClick={async () => {
-                  setMfaMode('email_otp')
-                  if (!emailOtpSent) {
-                    try {
-                      await unwrap(api.POST('/auth/mfa/email-otp/challenge'))
-                      setEmailOtpSent(true)
-                      setNotice('Verification code sent to your email.')
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : 'Unable to send email OTP')
-                    }
-                  }
-                }}
-              >
-                Email OTP
-              </Button>
             </div>
           )}
-          <Field label="Verification code">
+          <Field label={mfaMode === 'email_otp' ? 'Email verification code' : 'Verification code'}>
             <Input name="code" autoComplete="one-time-code" required autoFocus />
           </Field>
         </>
@@ -1554,7 +1536,7 @@ function MemberConsole({
   })
   const [open, setOpen] = useState(false)
   const [prefersCollapsed, setCollapsed] = useState(
-    () => localStorage.getItem('klock.sidebar.collapsed') === 'true',
+    () => safeGetStorage('klock.sidebar.collapsed') === 'true',
   )
   const collapsed = prefersCollapsed && !open
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -1588,7 +1570,7 @@ function MemberConsole({
   }, [vaultEnabled])
   function persistCollapsed(value: boolean) {
     setCollapsed(value)
-    localStorage.setItem('klock.sidebar.collapsed', String(value))
+    safeSetStorage('klock.sidebar.collapsed', String(value))
   }
   function navigate(next: 'account' | 'apps' | 'vault' | 'my-apps' | 'my-vault') {
     const canonical: 'account' | 'apps' | 'vault' =
@@ -1851,7 +1833,7 @@ function resolveOrgScope(pathname: string): { orgRef: string; section: OrgSectio
   const prefix = prefixes.find((p) => pathname.startsWith(p))
   if (!prefix) return null
   const rest = pathname.slice(prefix.length).split('/').filter(Boolean)
-  const orgRef = rest[0] ? decodeURIComponent(rest[0]) : ''
+  const orgRef = rest[0] ? safeDecodeSegment(rest[0]) : ''
   if (!orgRef) return null
   const rawSection = rest[1] === 'invites' ? 'invitations' : rest[1] || 'overview'
   const section = orgSections.some((item) => item.key === rawSection)
@@ -1948,16 +1930,22 @@ function Console({
   const delegated = !admin
   const vaultEnabled = Boolean(config.features?.vault)
   const delegatedOrgs = me.adminOrganizations ?? []
-  const [slug, setSlug] = useState(() =>
-    resolvePageKey(location.pathname.split('/').filter(Boolean).at(-1) || 'overview'),
-  )
+  const [slug, setSlug] = useState(() => {
+    const initial = resolvePageKey(location.pathname.split('/').filter(Boolean).at(-1) || 'overview')
+    return initial === 'vault' && !vaultEnabled ? 'overview' : initial
+  })
   const [orgScope, setOrgScope] = useState<OrgScope | null>(() => {
     const resolved = resolveOrgScope(location.pathname)
     if (!delegated) {
       return resolved ? { orgRef: resolved.orgRef, section: resolved.section } : null
     }
     const rawLast = location.pathname.split('/').filter(Boolean).at(-1) || ''
-    if (rawLast === 'account' || rawLast === 'apps' || rawLast === 'my-apps' || rawLast === 'vault' || rawLast === 'my-vault') return null
+    if (
+      rawLast === 'account' ||
+      rawLast === 'apps' ||
+      rawLast === 'my-apps' ||
+      (vaultEnabled && (rawLast === 'vault' || rawLast === 'my-vault'))
+    ) return null
     if (resolved) {
       const match = findOrg(delegatedOrgs, resolved.orgRef)
       if (match) {
@@ -1989,7 +1977,7 @@ function Console({
   const [activeOrgName, setActiveOrgName] = useState('')
   const [open, setOpen] = useState(false)
   const [prefersCollapsed, setCollapsed] = useState(
-    () => localStorage.getItem('klock.sidebar.collapsed') === 'true',
+    () => safeGetStorage('klock.sidebar.collapsed') === 'true',
   )
   const collapsed = prefersCollapsed && !open
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -2007,7 +1995,8 @@ function Console({
     Object.fromEntries(Object.keys(groupDefs).map((key) => [key, true])),
   )
   const isAccount = !orgScope && slug === 'account'
-  const page = pages.find((item) => item.key === slug) ?? pages[0]
+  const effectiveSlug = slug === 'vault' && !vaultEnabled ? 'overview' : slug
+  const page = pages.find((item) => item.key === effectiveSlug) ?? pages[0]
   const Page = page.view
   const currentOrgSection = orgScope
     ? (orgSections.find((item) => item.key === orgScope.section) ?? orgSections[0])
@@ -2104,7 +2093,13 @@ function Console({
       const nextOrgScope = resolveOrgScope(location.pathname)
       if (delegated) {
         const raw = location.pathname.split('/').filter(Boolean).at(-1) || ''
-        if (!nextOrgScope && (raw === 'account' || raw === 'apps' || raw === 'my-apps' || raw === 'vault' || raw === 'my-vault')) {
+        if (
+          !nextOrgScope &&
+          (raw === 'account' ||
+            raw === 'apps' ||
+            raw === 'my-apps' ||
+            (vaultEnabled && (raw === 'vault' || raw === 'my-vault')))
+        ) {
           setOrgScope(null)
           setSlug(resolvePageKey(raw))
         } else if (nextOrgScope) {
@@ -2146,13 +2141,14 @@ function Console({
       } else {
         setOrgScope(null)
         const raw = location.pathname.split('/').filter(Boolean).at(-1) || 'overview'
-        setSlug(resolvePageKey(raw))
+        const resolved = resolvePageKey(raw)
+        setSlug(resolved === 'vault' && !vaultEnabled ? 'overview' : resolved)
       }
       setOpen(false)
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
-  }, [delegated, delegatedOrgs, scopeOrgs])
+  }, [delegated, delegatedOrgs, scopeOrgs, vaultEnabled])
 
   useEffect(() => {
     if (orgScope && currentOrgSection) {
@@ -2165,12 +2161,13 @@ function Console({
 
   function persistCollapsed(value: boolean) {
     setCollapsed(value)
-    localStorage.setItem('klock.sidebar.collapsed', String(value))
+    safeSetStorage('klock.sidebar.collapsed', String(value))
   }
 
   function navigate(key: string) {
-    const normalized = resolvePageKey(key)
-    if (delegated && normalized !== 'account' && normalized !== 'apps' && normalized !== 'vault') {
+    const resolved = resolvePageKey(key)
+    const normalized = resolved === 'vault' && !vaultEnabled ? 'overview' : resolved
+    if (delegated && normalized !== 'account' && normalized !== 'apps' && !(vaultEnabled && normalized === 'vault')) {
       const fallbackOrgRef =
         orgScope?.orgSlug ||
         orgScope?.orgId ||
@@ -2570,8 +2567,12 @@ function Console({
                 <Users navigate={navigate} onOpenOrgConsole={openOrgConsole} />
               ) : page.key === 'apps' ? (
                 <MyApps userId={me.id} admin={admin} onOpenClients={() => navigate('applications')} />
-              ) : page.key === 'vault' ? (
+              ) : page.key === 'vault' && vaultEnabled ? (
                 <MyVault userId={me.id} email={me.email} orgId={me.orgId} tenantSlug={tenantSlug} />
+              ) : page.key === 'vault' ? (
+                <Overview config={config} me={me} choices={choices} navigate={navigate}
+                  organizations={scopeOrgsLoaded && !scopeError ? scopeOrgs : undefined}
+                  organizationError={scopeError} retryScopes={retryScopes} />
               ) : (
                 <Page navigate={navigate} issuer={issuer} />
               )}
