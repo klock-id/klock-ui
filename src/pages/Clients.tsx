@@ -27,6 +27,7 @@ import {
 import { api, consoleBase, tenantBase, unwrap, useLoad } from '../api/client'
 import { HostedSignIn } from '../components/HostedSignIn'
 import type { components } from '../api/schema'
+import { resolveAdminRoleNames, validateLoginCSS } from '../lib/console'
 import {
   ACCESS_POLICIES,
   DeleteSamlAppDialog,
@@ -1641,25 +1642,6 @@ function validateLoginHTML(raw: string): string {
     if (err) return err
   }
   return ''
-}
-
-function validateLoginCSS(raw: string): string {
-  const value = raw.trim()
-  if (!value) return ''
-  if (value.length > 4000) return 'Login CSS must be 4000 characters or fewer.'
-  const lower = value.toLowerCase()
-  for (const blocked of ['@import', 'url(', 'expression(', '-moz-binding', 'behavior:', '</style', '<script', '<', '>']) {
-    if (lower.includes(blocked)) return `Disallowed CSS construct: ${blocked}`
-  }
-  let depth = 0
-  for (const ch of value) {
-    if (ch === '{') depth++
-    else if (ch === '}') {
-      depth--
-      if (depth < 0) return 'Login CSS has unbalanced braces.'
-    }
-  }
-  return depth === 0 ? '' : 'Login CSS has unbalanced braces.'
 }
 
 function LoginBrandingPreview({
@@ -4065,15 +4047,27 @@ const token = await fetch(${JSON.stringify(`${issuer}/oauth2/token`)}, {
     }
     examples.push({
       label: 'Go',
-      code: method === 'client_secret_post'
-        ? `tokenURL := ${JSON.stringify(`${issuer}/oauth2/token`)}
+      code:
+        method === 'private_key_jwt'
+          ? `tokenURL := ${JSON.stringify(`${issuer}/oauth2/token`)}
+// Sign a short-lived RS256/ES256 JWT assertion with iss=sub=${JSON.stringify(clientId)}, aud=tokenURL, unique jti, and exp<=5m.
+form := url.Values{
+    "grant_type":            {"client_credentials"},
+    "client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
+    "client_assertion":      {signedAssertionJWT},
+}
+req, _ := http.NewRequest("POST", tokenURL, strings.NewReader(form.Encode()))
+req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+resp, _ := http.DefaultClient.Do(req)`
+          : method === 'client_secret_post'
+            ? `tokenURL := ${JSON.stringify(`${issuer}/oauth2/token`)}
 form := url.Values{"grant_type": {"client_credentials"}}
 form.Set("client_id", ${JSON.stringify(clientId)})
 form.Set("client_secret", os.Getenv("KLOCK_CLIENT_SECRET"))
 req, _ := http.NewRequest("POST", tokenURL, strings.NewReader(form.Encode()))
 req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 resp, _ := http.DefaultClient.Do(req)`
-        : `tokenURL := ${JSON.stringify(`${issuer}/oauth2/token`)}
+            : `tokenURL := ${JSON.stringify(`${issuer}/oauth2/token`)}
 form := url.Values{"grant_type": {"client_credentials"}}
 req, _ := http.NewRequest("POST", tokenURL, strings.NewReader(form.Encode()))
 req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -4082,7 +4076,19 @@ resp, _ := http.DefaultClient.Do(req)`,
     })
     examples.push({
       label: 'Python',
-      code: `import os, httpx
+      code:
+        method === 'private_key_jwt'
+          ? `import httpx
+# Sign a short-lived RS256/ES256 JWT assertion with iss=sub=${JSON.stringify(clientId)}, aud=${JSON.stringify(`${issuer}/oauth2/token`)}, unique jti, and exp<=5m.
+token = httpx.post(
+    ${JSON.stringify(`${issuer}/oauth2/token`)},
+    data={
+        "grant_type": "client_credentials",
+        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        "client_assertion": signed_assertion_jwt,
+    },
+).json()`
+          : `import os, httpx
 token = httpx.post(
     ${JSON.stringify(`${issuer}/oauth2/token`)},
     ${method === 'client_secret_post'
@@ -4105,8 +4111,20 @@ ${primary}`,
   const goVerifier = requirePkce ? '\nform.Set("code_verifier", verifier) // read from the session cookie set at login' : ''
   examples.push({
     label: 'Go',
-    code: method === 'client_secret_post'
-      ? `form := url.Values{
+    code:
+      method === 'private_key_jwt'
+        ? `// Sign a short-lived RS256/ES256 JWT assertion with iss=sub=${JSON.stringify(clientId)}, aud=${JSON.stringify(`${issuer}/oauth2/token`)}, unique jti, and exp<=5m.
+form := url.Values{
+    "grant_type":            {"authorization_code"},
+    "code":                  {code},
+    "redirect_uri":          {${JSON.stringify(redirect)}},
+    "client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
+    "client_assertion":      {signedAssertionJWT},
+}${goVerifier}
+req, _ := http.NewRequest("POST", ${JSON.stringify(`${issuer}/oauth2/token`)}, strings.NewReader(form.Encode()))
+req.Header.Set("Content-Type", "application/x-www-form-urlencoded")`
+        : method === 'client_secret_post'
+          ? `form := url.Values{
     "grant_type": {"authorization_code"},
     "code": {code},
     "redirect_uri": {${JSON.stringify(redirect)}},
@@ -4115,7 +4133,7 @@ form.Set("client_id", ${JSON.stringify(clientId)})
 form.Set("client_secret", os.Getenv("KLOCK_CLIENT_SECRET"))${goVerifier}
 req, _ := http.NewRequest("POST", ${JSON.stringify(`${issuer}/oauth2/token`)}, strings.NewReader(form.Encode()))
 req.Header.Set("Content-Type", "application/x-www-form-urlencoded")`
-      : `form := url.Values{
+          : `form := url.Values{
     "grant_type": {"authorization_code"},
     "code": {code},
     "redirect_uri": {${JSON.stringify(redirect)}},
@@ -4127,7 +4145,21 @@ req.SetBasicAuth(${JSON.stringify(clientId)}, os.Getenv("KLOCK_CLIENT_SECRET"))`
   const pyVerifier = requirePkce ? ', "code_verifier": verifier' : ''
   examples.push({
     label: 'Python',
-    code: `import os, httpx
+    code:
+      method === 'private_key_jwt'
+        ? `import httpx
+# Sign a short-lived RS256/ES256 JWT assertion with iss=sub=${JSON.stringify(clientId)}, aud=${JSON.stringify(`${issuer}/oauth2/token`)}, unique jti, and exp<=5m.
+token = httpx.post(
+    ${JSON.stringify(`${issuer}/oauth2/token`)},
+    data={
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": ${JSON.stringify(redirect)},
+        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        "client_assertion": signed_assertion_jwt${pyVerifier},
+    },
+).json()`
+        : `import os, httpx
 token = httpx.post(
     ${JSON.stringify(`${issuer}/oauth2/token`)},
     ${method === 'client_secret_post'
@@ -4147,6 +4179,12 @@ function buildCreatedSnippet(client: Client, preset: PresetKey, issuer: string) 
     client.tokenEndpointAuthMethod ??
     (client.confidential === false ? 'none' : 'client_secret_basic')
   if (preset === 'm2m' || (grants.includes('client_credentials') && !grants.includes('authorization_code'))) {
+    if (method === 'private_key_jwt') {
+      return `curl -X POST ${issuer}/oauth2/token \\
+  -d "grant_type=client_credentials" \\
+  -d "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" \\
+  -d "client_assertion=YOUR_SIGNED_JWT"`
+    }
     if (method === 'client_secret_post') {
       return `curl -X POST ${issuer}/oauth2/token \\
   -d "grant_type=client_credentials" \\
@@ -4207,6 +4245,47 @@ async function exchangeCode(code) {
       ? `\n  const verifier = request.cookies.get('pkce_verifier')?.value;\n  if (!verifier) return Response.json({ error: 'missing_pkce_verifier' }, { status: 400 });`
       : ''
     const verifierLine = requirePkce ? '\n      code_verifier: verifier,' : ''
+    if (method === 'private_key_jwt') {
+      return `// 1. Start sign-in: app/api/auth/login/route.js
+import crypto from 'node:crypto';
+export async function GET() {
+  const authUrl = new URL(${JSON.stringify(`${issuer}/oauth2/authorize`)});
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', ${JSON.stringify(clientId)});
+  authUrl.searchParams.set('redirect_uri', ${JSON.stringify(redirect)});
+  authUrl.searchParams.set('scope', ${JSON.stringify(scopes)});
+  authUrl.searchParams.set('state', crypto.randomUUID());${verifierSetup}${pkceParams}${redirectReturn}
+}
+
+// 2. Exchange code: app/api/auth/callback/route.js
+import { SignJWT, importPKCS8 } from 'jose';
+export async function GET(request) {
+  const code = new URL(request.url).searchParams.get('code');
+  if (!code) return Response.json({ error: 'missing_code' }, { status: 400 });${verifierRead}
+  const privateKey = await importPKCS8(process.env.KLOCK_CLIENT_PRIVATE_KEY, 'RS256');
+  const assertion = await new SignJWT({})
+    .setProtectedHeader({ alg: 'RS256', kid: 'key-1' })
+    .setIssuer(${JSON.stringify(clientId)})
+    .setSubject(${JSON.stringify(clientId)})
+    .setAudience(${JSON.stringify(`${issuer}/oauth2/token`)})
+    .setJti(crypto.randomUUID())
+    .setIssuedAt()
+    .setExpirationTime('60s')
+    .sign(privateKey);
+  const response = await fetch(${JSON.stringify(`${issuer}/oauth2/token`)}, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: ${JSON.stringify(redirect)},
+      client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+      client_assertion: assertion,${verifierLine}
+    }),
+  });
+  return Response.json(await response.json());
+}`
+    }
     if (method === 'client_secret_post') {
       return `// 1. Start sign-in: app/api/auth/login/route.js
 import crypto from 'node:crypto';
@@ -4538,10 +4617,12 @@ function CreateAppIntegrationDialog({
       allowedUserIds = oidcUserIds
     } else if (oidcAssignment === 'admin_only') {
       accessPolicy = 'assigned'
-      const adminRoles = roles
-        .filter((r) => r.name === 'admin' || r.name === 'klock.admin')
-        .map((r) => r.name)
-      allowedRoles = adminRoles.length > 0 ? adminRoles : ['admin']
+      const adminRoles = resolveAdminRoleNames(roles)
+      if (adminRoles.length === 0) {
+        setError('No tenant administrator role with klock.admin permission was found.')
+        return
+      }
+      allowedRoles = adminRoles
     }
 
     const body: components['schemas']['ClientInput'] = {

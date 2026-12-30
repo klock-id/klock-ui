@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
 import { History, Plus, RotateCw, Trash2 } from 'lucide-react'
 import { api, consoleBase, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
@@ -332,8 +332,14 @@ function Deliveries({ endpoint, refreshTick }: { endpoint: Endpoint; refreshTick
   const [eventFilter, setEventFilter] = useState('')
   const [error, setError] = useState('')
   const [replaying, setReplaying] = useState('')
+  const requestSeqRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
 
   const load = (nextCursor?: string) => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const seq = ++requestSeqRef.current
     const append = Boolean(nextCursor)
     if (append) setLoadingMore(true)
     else setLoading(true)
@@ -349,20 +355,29 @@ function Deliveries({ endpoint, refreshTick }: { endpoint: Endpoint; refreshTick
             ...(eventFilter ? { eventType: eventFilter } : {}),
           },
         },
+        signal: controller.signal,
       }),
     )
       .then((page) => {
+        if (seq !== requestSeqRef.current || controller.signal.aborted) return
         setItems((current) => (append ? [...current, ...page.items] : page.items))
         setCursor(page.nextCursor ?? '')
       })
-      .catch((err) => setError((err as Error).message))
+      .catch((err) => {
+        if (seq !== requestSeqRef.current || controller.signal.aborted) return
+        setError((err as Error).message)
+      })
       .finally(() => {
+        if (seq !== requestSeqRef.current) return
         setLoading(false)
         setLoadingMore(false)
       })
   }
   useEffect(() => {
     load()
+    return () => {
+      abortRef.current?.abort()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endpoint.id, statusFilter, eventFilter, refreshTick])
 

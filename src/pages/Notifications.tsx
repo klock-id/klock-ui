@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Send } from 'lucide-react'
 import { api, unwrap, useLoad } from '../api/client'
 import type { components } from '../api/schema'
+import { mergeNotificationTemplates } from '../lib/console'
 import {
   Alert,
   Button,
@@ -53,12 +54,17 @@ function NotificationEditor({ initial, onSaved }: { initial: Settings; onSaved: 
     event.preventDefault()
     const form = event.currentTarget
     const fields = new FormData(form)
-    const templates: SettingsInput['templates'] = {}
+    const edited: SettingsInput['templates'] = {}
     for (const purpose of templatePurposes) {
       const subject = String(fields.get(`template-${purpose.key}-subject`) ?? '').trim()
       const body = String(fields.get(`template-${purpose.key}-body`) ?? '')
-      if (subject || body) templates[purpose.key] = { subject, body }
+      if (subject || body) edited[purpose.key] = { subject, body }
     }
+    const templates = mergeNotificationTemplates(
+      initial.templates,
+      edited,
+      templatePurposes.map((purpose) => purpose.key),
+    )
     const provider = String(fields.get('smsProvider') ?? 'none') as SettingsInput['smsProvider']
     const body: SettingsInput = {
       fromAddress: String(fields.get('fromAddress') ?? '').trim(),

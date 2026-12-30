@@ -172,7 +172,7 @@ function Operations({ range }: { range: Window }) {
         detail={difference(summary?.uniqueActiveUsers, previous?.uniqueActiveUsers)} href={analyticsHref} />
       <Metric title="Sign-in success" value={analytics.loading ? '…' : rate(summary?.successRate, total(summary))}
         detail={total(summary) && total(previous) ? difference(summary?.successRate, previous?.successRate, ' pp') : 'No comparable sign-ins'} href={analyticsHref} />
-      <Metric title="MFA adoption" value={analytics.loading ? '…' : rate(summary?.mfaAdoption, total(summary))}
+      <Metric title="MFA adoption" value={analytics.loading ? '…' : rate(summary?.mfaAdoption, summary?.uniqueActiveUsers)}
         detail={difference(summary?.mfaAdoption, previous?.mfaAdoption, ' pp')} href={analyticsHref} />
       <Metric title="Unresolved alerts" value={counts ? ((counts.open ?? 0) + (counts.acknowledged ?? 0)).toLocaleString() : alerts.loading ? '…' : 'Unavailable'}
         detail={counts ? `${counts.open ?? 0} open · ${counts.acknowledged ?? 0} acknowledged` : 'Current status'} href={alertsHref} />
@@ -277,7 +277,11 @@ export function Overview(props: OverviewProps) {
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h2 className="wrap-anywhere">{tenant?.name || config.defaultTenant || tenantSlug}</h2>
         {tenant?.status && <Badge variant={tenant.status === 'active' ? 'success' : 'secondary'}>{tenant.status}</Badge>}
-        <button className="link text-xs" onClick={() => navigate('organizations')}>{organizations?.length} Organizations</button>
+        <button className="link text-xs" onClick={() => navigate('organizations')}>
+          {organizations
+            ? `${organizations.length} ${organizations.length === 1 ? 'Organization' : 'Organizations'}`
+            : 'Organizations'}
+        </button>
       </div>
       <div className="flex flex-wrap gap-2">
         {dismissed && <Button variant="outline" size="sm" onClick={() => showSetup(true)}><Sparkles /> Quick Setup</Button>}

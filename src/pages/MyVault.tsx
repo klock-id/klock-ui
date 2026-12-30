@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { tenantBase } from '../api/client'
 import { Button, Card } from '../components/ui'
+import { csrfCookieName, readCookieValue } from '../lib/console'
 import { fromBase64Url, toBase64Url } from '../lib/webauthn'
 
 type VaultStatus =
@@ -9,9 +10,7 @@ type VaultStatus =
   | { kind: 'error'; title: string; detail: string; retryable: boolean }
 
 function readCsrfCookie(slug: string): string {
-  const name = `__Host-klk_csrf_${slug || 'default'}=`
-  const match = document.cookie.split(/;\s*/).find((c) => c.startsWith(name))
-  return match ? decodeURIComponent(match.slice(name.length)) : ''
+  return readCookieValue(document.cookie, csrfCookieName(slug))
 }
 
 function isAllowedVaultPath(method: string, path: string): boolean {
@@ -29,7 +28,7 @@ function isAllowedVaultPath(method: string, path: string): boolean {
       path === '/keysets/unlock-methods' ||
       path === '/vaults' ||
       path === '/service-accounts' ||
-      /^\/vaults\/[a-f0-9-]{36}\/(grants|revoke-and-rotate)$/.test(path)
+      /^\/vaults\/[a-f0-9-]{36}\/(grants|revoke-and-rotate|rotate)$/.test(path)
     )
   }
   if (method === 'PUT') {
@@ -221,8 +220,13 @@ export function MyVault({
   const [status, setStatus] = useState<VaultStatus>({ kind: 'loading' })
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const observerRef = useRef<MutationObserver | null>(null)
+  const portRef = useRef<MessagePort | null>(null)
+  const handedOffRef = useRef(false)
 
   const load = useCallback(async () => {
+    handedOffRef.current = false
+    portRef.current?.close()
+    portRef.current = null
     setStatus({ kind: 'loading' })
     try {
       const sessResp = await fetch(`${tenantBase}/v1/vault/session`, {
@@ -325,6 +329,9 @@ export function MyVault({
   useEffect(() => {
     void load()
     return () => {
+      handedOffRef.current = false
+      portRef.current?.close()
+      portRef.current = null
       observerRef.current?.disconnect()
       observerRef.current = null
     }
@@ -332,9 +339,12 @@ export function MyVault({
 
   const handleFrameLoad = useCallback(() => {
     const frame = frameRef.current
-    if (!frame || !frame.contentWindow || status.kind !== 'ready') return
+    if (!frame || !frame.contentWindow || status.kind !== 'ready' || handedOffRef.current) return
+    handedOffRef.current = true
     observerRef.current?.disconnect()
+    portRef.current?.close()
     const channel = new MessageChannel()
+    portRef.current = channel.port1
     const activeOrgId = status.orgId
     channel.port1.onmessage = async (event: MessageEvent) => {
       const data = event.data
@@ -365,7 +375,7 @@ export function MyVault({
         }
         try {
           const resp = await fetch(
-            `${tenantBase}/api/v1/orgs/${encodeURIComponent(activeOrgId)}/members`,
+            `${tenantBase}/api/v1/orgs/${encodeURIComponent(activeOrgId)}`,
             { credentials: 'include', headers: { Accept: 'application/json' } },
           )
           if (!resp.ok) {
@@ -373,7 +383,7 @@ export function MyVault({
             return
           }
           const payload = (await resp.json()) as {
-            members?: Array<{ userId?: string; id?: string; email?: string; name?: string; role?: string }>
+            members?: Array<{ userId?: string; id?: string; email?: string; name?: string; roleName?: string; role?: string }>
           }
           const list = Array.isArray(payload.members) ? payload.members : []
           reply.postMessage({
@@ -383,7 +393,7 @@ export function MyVault({
                 userId: m.userId || m.id || '',
                 email: m.email || '',
                 name: m.name || '',
-                role: m.role || '',
+                role: m.roleName || m.role || '',
               })),
             },
           })

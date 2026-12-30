@@ -116,11 +116,15 @@ function BrokerFields({
         <>
           <Field
             label="IdP metadata XML"
-            hint="Upload your identity provider’s XML file with a signing certificate and an HTTPS Redirect SSO endpoint."
+            hint={
+              broker
+                ? 'Optional. Upload a new XML file only if you want to replace the stored IdP metadata.'
+                : 'Upload your identity provider’s XML file with a signing certificate and an HTTPS Redirect SSO endpoint.'
+            }
           >
             <Input
               name="metadata"
-              required
+              required={!broker}
               type="file"
               accept=".xml,text/xml,application/xml,application/samlmetadata+xml"
             />
@@ -293,8 +297,11 @@ export function Brokers() {
         }
         if (protocol === 'saml') {
           const file = form.get('metadata')
-          if (!(file instanceof File) || !file.size) throw new Error('Select a non-empty XML file.')
-          body.idpMetadataXml = await file.text()
+          if (file instanceof File && file.size > 0) {
+            body.idpMetadataXml = await file.text()
+          } else if (!action.broker) {
+            throw new Error('Select a non-empty XML file.')
+          }
         } else {
           const secret = form.get('clientSecret')
           if (typeof secret === 'string' && secret) body.clientSecret = secret

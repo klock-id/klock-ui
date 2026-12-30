@@ -385,10 +385,11 @@ function SsoSetupStep({
 
       if (targetProtocol === 'saml') {
         const file = form.get('metadata')
-        if (!(file instanceof File) || !file.size) {
+        if (file instanceof File && file.size > 0) {
+          body.idpMetadataXml = await file.text()
+        } else if (!editing) {
           throw new Error('Select a non-empty SAML metadata XML file.')
         }
-        body.idpMetadataXml = await file.text()
       } else {
         const clientSecret = form.get('clientSecret')
         if (typeof clientSecret === 'string' && clientSecret) body.clientSecret = clientSecret
@@ -546,11 +547,14 @@ function SsoSetupStep({
               </Field>
 
               {protocol === 'saml' ? (
-                <Field label="IdP metadata XML">
+                <Field
+                  label="IdP metadata XML"
+                  hint={editing ? 'Optional. Leave empty to keep the stored metadata.' : undefined}
+                >
                   <Input
                     name="metadata"
                     type="file"
-                    required
+                    required={!editing}
                     accept=".xml,text/xml,application/xml,application/samlmetadata+xml"
                   />
                 </Field>
