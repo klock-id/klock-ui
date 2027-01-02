@@ -32,7 +32,10 @@ function isAllowedVaultPath(method: string, path: string): boolean {
     )
   }
   if (method === 'PUT') {
-    return /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}$/.test(path)
+    return (
+      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}$/.test(path) ||
+      /^\/vaults\/[a-f0-9-]{36}\/meta$/.test(path)
+    )
   }
   if (method === 'DELETE') {
     return (
