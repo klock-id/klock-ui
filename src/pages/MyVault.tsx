@@ -19,7 +19,8 @@ function isAllowedVaultPath(method: string, path: string): boolean {
     return (
       /^\/(keysets\/me|vaults(\/[a-f0-9-]{36}\/(items|grants))?)$/.test(path) ||
       /^\/users\/[a-f0-9-]{36}\/public-keys$/.test(path) ||
-      /^\/service-accounts\?ownerScopeType=(cloud_account|org)&ownerScopeId=[a-f0-9-]{36}$/.test(path)
+      /^\/service-accounts\?ownerScopeType=(cloud_account|org)&ownerScopeId=[a-f0-9-]{36}$/.test(path) ||
+      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}\/(download-url|blob)$/.test(path)
     )
   }
   if (method === 'POST') {
@@ -28,19 +29,22 @@ function isAllowedVaultPath(method: string, path: string): boolean {
       path === '/keysets/unlock-methods' ||
       path === '/vaults' ||
       path === '/service-accounts' ||
-      /^\/vaults\/[a-f0-9-]{36}\/(grants|revoke-and-rotate|rotate|items\/batch)$/.test(path)
+      /^\/vaults\/[a-f0-9-]{36}\/(grants|revoke-and-rotate|rotate|items\/batch)$/.test(path) ||
+      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\/attachments\/upload-url$/.test(path)
     )
   }
   if (method === 'PUT') {
     return (
       /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}$/.test(path) ||
-      /^\/vaults\/[a-f0-9-]{36}\/meta$/.test(path)
+      /^\/vaults\/[a-f0-9-]{36}\/meta$/.test(path) ||
+      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}\/blob$/.test(path)
     )
   }
   if (method === 'DELETE') {
     return (
       /^\/keysets\/unlock-methods\/[a-f0-9-]{36}$/.test(path) ||
       /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\?expected_revision=\d+(&permanent=true)?$/.test(path) ||
+      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}$/.test(path) ||
       /^\/service-accounts\/[a-f0-9-]{36}$/.test(path)
     )
   }
@@ -407,6 +411,35 @@ export function MyVault({
       }
       if (!isAllowedVaultPath(method, path)) {
         reply.postMessage({ status: 403 })
+        return
+      }
+      if (data.binary === true) {
+        try {
+          const headers: Record<string, string> = {}
+          if (method !== 'GET' && method !== 'HEAD') {
+            const csrf = readCsrfCookie(tenantSlug)
+            if (csrf) headers['X-CSRF-Token'] = csrf
+          }
+          if (method === 'PUT') headers['Content-Type'] = 'application/octet-stream'
+          const rawBytes = method === 'PUT' && data.body
+            ? (data.body instanceof Uint8Array ? data.body : new Uint8Array(data.body))
+            : undefined
+          const resp = await fetch(`${tenantBase}/v1/vault${path}`, {
+            method,
+            credentials: 'include',
+            headers,
+            body: rawBytes as BodyInit | undefined,
+          })
+          if (!frame.isConnected) return
+          if (method === 'GET' && resp.ok) {
+            const buf = await resp.arrayBuffer()
+            reply.postMessage({ status: resp.status, bytes: new Uint8Array(buf) })
+          } else {
+            reply.postMessage({ status: resp.status })
+          }
+        } catch {
+          if (frame.isConnected) reply.postMessage({ status: 0 })
+        }
         return
       }
       try {
