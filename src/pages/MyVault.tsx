@@ -30,7 +30,7 @@ function isAllowedVaultPath(method: string, path: string): boolean {
       path === '/vaults' ||
       path === '/shares' ||
       path === '/service-accounts' ||
-      /^\/vaults\/[a-f0-9-]{36}\/(grants|revoke-and-rotate|rotate|items\/batch)$/.test(path) ||
+      /^\/vaults\/[a-f0-9-]{36}\/(grants|revoke-and-rotate|rotate|items\/batch(-delete)?)$/.test(path) ||
       /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\/attachments\/upload-url$/.test(path)
     )
   }
