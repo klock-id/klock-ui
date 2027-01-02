@@ -28,7 +28,7 @@ function isAllowedVaultPath(method: string, path: string): boolean {
       path === '/keysets/unlock-methods' ||
       path === '/vaults' ||
       path === '/service-accounts' ||
-      /^\/vaults\/[a-f0-9-]{36}\/(grants|revoke-and-rotate|rotate)$/.test(path)
+      /^\/vaults\/[a-f0-9-]{36}\/(grants|revoke-and-rotate|rotate|items\/batch)$/.test(path)
     )
   }
   if (method === 'PUT') {
@@ -37,7 +37,7 @@ function isAllowedVaultPath(method: string, path: string): boolean {
   if (method === 'DELETE') {
     return (
       /^\/keysets\/unlock-methods\/[a-f0-9-]{36}$/.test(path) ||
-      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\?expected_revision=\d+$/.test(path) ||
+      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\?expected_revision=\d+(&permanent=true)?$/.test(path) ||
       /^\/service-accounts\/[a-f0-9-]{36}$/.test(path)
     )
   }
@@ -426,8 +426,9 @@ export function MyVault({
         if (contentType.includes('application/json')) {
           respData = await resp.json().catch(() => undefined)
         }
+        const retryAfter = parseInt(resp.headers.get('Retry-After') || '0', 10) || 0
         if (frame.isConnected) {
-          reply.postMessage({ status: resp.status, data: respData })
+          reply.postMessage({ status: resp.status, data: respData, retryAfter })
         }
       } catch {
         if (frame.isConnected) reply.postMessage({ status: 0 })
