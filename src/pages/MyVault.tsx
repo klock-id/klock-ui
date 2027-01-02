@@ -20,7 +20,7 @@ function isAllowedVaultPath(method: string, path: string): boolean {
       /^\/(keysets\/me|shares|vaults(\/[a-f0-9-]{36}\/(items(\?since_revision=\d+)?|grants))?)$/.test(path) ||
       /^\/users\/[a-f0-9-]{36}\/public-keys$/.test(path) ||
       /^\/service-accounts\?ownerScopeType=(cloud_account|org)&ownerScopeId=[a-f0-9-]{36}$/.test(path) ||
-      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}\/(download-url|blob)$/.test(path)
+      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}\/(download-url|blob|key)$/.test(path)
     )
   }
   if (method === 'POST') {
@@ -38,7 +38,7 @@ function isAllowedVaultPath(method: string, path: string): boolean {
     return (
       /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}$/.test(path) ||
       /^\/vaults\/[a-f0-9-]{36}\/meta$/.test(path) ||
-      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}\/blob$/.test(path)
+      /^\/vaults\/[a-f0-9-]{36}\/items\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}\/(blob|key)$/.test(path)
     )
   }
   if (method === 'DELETE') {
