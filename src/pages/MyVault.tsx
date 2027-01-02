@@ -231,9 +231,105 @@ export function MyVault({
   const observerRef = useRef<MutationObserver | null>(null)
   const portRef = useRef<MessagePort | null>(null)
   const handedOffRef = useRef(false)
+  const eventAbortRef = useRef<AbortController | null>(null)
+  const eventTimerRef = useRef<number | null>(null)
+  const eventActiveRef = useRef(false)
+  const eventBackoffRef = useRef(2000)
+
+  const stopVaultEvents = useCallback(() => {
+    eventActiveRef.current = false
+    if (eventTimerRef.current !== null) {
+      window.clearTimeout(eventTimerRef.current)
+      eventTimerRef.current = null
+    }
+    if (eventAbortRef.current) {
+      eventAbortRef.current.abort()
+      eventAbortRef.current = null
+    }
+  }, [])
+
+  const startVaultEvents = useCallback(async () => {
+    const frame = frameRef.current
+    if (!frame || !frame.isConnected || !portRef.current) return
+    eventActiveRef.current = true
+    if (eventAbortRef.current) return
+    if (eventTimerRef.current !== null) {
+      window.clearTimeout(eventTimerRef.current)
+      eventTimerRef.current = null
+    }
+    const controller = new AbortController()
+    eventAbortRef.current = controller
+    const scheduleReconnect = () => {
+      if (!eventActiveRef.current || !frameRef.current?.isConnected || !portRef.current) return
+      const delay = eventBackoffRef.current
+      eventBackoffRef.current = Math.min(30000, eventBackoffRef.current * 2)
+      eventTimerRef.current = window.setTimeout(() => {
+        eventTimerRef.current = null
+        void startVaultEvents()
+      }, delay)
+    }
+    try {
+      const resp = await fetch(`${tenantBase}/v1/vault/events`, {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'text/event-stream' },
+        signal: controller.signal,
+      })
+      if (resp.status === 404 || resp.status === 405) {
+        stopVaultEvents()
+        return
+      }
+      if (!resp.ok || !resp.body || typeof resp.body.getReader !== 'function') {
+        if (eventAbortRef.current === controller) eventAbortRef.current = null
+        scheduleReconnect()
+        return
+      }
+      eventBackoffRef.current = 2000
+      const reader = resp.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      while (eventActiveRef.current && !controller.signal.aborted && frameRef.current?.isConnected && portRef.current) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const blocks = buffer.split(/\r?\n\r?\n/)
+        buffer = blocks.pop() ?? ''
+        for (const block of blocks) {
+          let evtName = ''
+          let dataStr = ''
+          for (const rawLine of block.split(/\r?\n/)) {
+            if (!rawLine || rawLine.startsWith(':')) continue
+            if (rawLine.startsWith('event:')) evtName = rawLine.slice(6).trim()
+            else if (rawLine.startsWith('data:')) dataStr += rawLine.slice(5).trim()
+          }
+          if (evtName !== 'vault_changed' || !dataStr) continue
+          try {
+            const payload = JSON.parse(dataStr) as { vaultId?: unknown; revision?: unknown }
+            if (typeof payload.vaultId === 'string' && payload.vaultId && portRef.current) {
+              portRef.current.postMessage({
+                type: 'vault_changed',
+                vaultId: payload.vaultId,
+                revision: typeof payload.revision === 'number' && Number.isFinite(payload.revision) ? payload.revision : 0,
+              })
+            }
+          } catch {
+            // Ignore malformed SSE payloads.
+          }
+        }
+      }
+      if (eventAbortRef.current === controller) eventAbortRef.current = null
+      scheduleReconnect()
+    } catch {
+      if (eventAbortRef.current === controller) eventAbortRef.current = null
+      if (!controller.signal.aborted) {
+        scheduleReconnect()
+      }
+    }
+  }, [stopVaultEvents])
 
   const load = useCallback(async () => {
     handedOffRef.current = false
+    stopVaultEvents()
     portRef.current?.close()
     portRef.current = null
     setStatus({ kind: 'loading' })
@@ -339,17 +435,19 @@ export function MyVault({
     void load()
     return () => {
       handedOffRef.current = false
+      stopVaultEvents()
       portRef.current?.close()
       portRef.current = null
       observerRef.current?.disconnect()
       observerRef.current = null
     }
-  }, [load])
+  }, [load, stopVaultEvents])
 
   const handleFrameLoad = useCallback(() => {
     const frame = frameRef.current
     if (!frame || !frame.contentWindow || status.kind !== 'ready' || handedOffRef.current) return
     handedOffRef.current = true
+    stopVaultEvents()
     observerRef.current?.disconnect()
     portRef.current?.close()
     const channel = new MessageChannel()
@@ -362,6 +460,14 @@ export function MyVault({
         if (Number.isFinite(data.height)) {
           frame.height = String(Math.ceil(Number(data.height)))
         }
+        return
+      }
+      if (data.type === 'events:subscribe') {
+        void startVaultEvents()
+        return
+      }
+      if (data.type === 'events:unsubscribe') {
+        stopVaultEvents()
         return
       }
       const reply = event.ports[0]
@@ -500,7 +606,7 @@ export function MyVault({
     })
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
     observerRef.current = observer
-  }, [status, email, tenantSlug])
+  }, [status, email, tenantSlug, startVaultEvents, stopVaultEvents])
 
   if (status.kind === 'loading') {
     return (
